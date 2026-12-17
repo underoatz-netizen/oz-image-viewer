@@ -21,6 +21,7 @@ set(OZVIEWER_CORE_SOURCES
     fit.cpp
     heic.cpp
     heif_loader.cpp
+    image_dpi.cpp
     isobmff.cpp
     jpeg.cpp
     marker_emit.cpp

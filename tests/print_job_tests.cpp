@@ -1,15 +1,16 @@
-// print_job_tests.cpp - focused unit tests for the Stage 9.8 pure print
-// seams (src/viewer/print_job.hpp) and the File Print command state
-// (src/viewer/ui_command_state.hpp).
+// print_job_tests.cpp - focused unit tests for the pure print seams
+// (src/viewer/print_job.hpp): Print eligibility <-> File Print command state
+// agreement and the PBGRA-over-white BGR24 composition helper.
 // Dependency-free; builds in every preset including no-vcpkg and
 // Editing-OFF. No printer, no dialog, no GDI spool call, no filesystem
-// access: the spool sequencer runs only over recording fakes.
+// access. Layout coverage lives in print_layout_tests.cpp and preview
+// thumbnail/rotation coverage in print_preview_tests.cpp.
 #include "print_job.hpp"
 #include "ui_command_state.hpp"
 
 #include <cstdio>
 #include <cstdlib>
-#include <string>
+#include <cstdint>
 #include <vector>
 
 namespace {
@@ -26,19 +27,10 @@ int g_failures = 0;
 } while (0)
 
 using oz::viewer::print_bgr24_dib;
-using oz::viewer::print_caps;
 using oz::viewer::print_command_enabled;
-using oz::viewer::print_completion_is_for_pending;
-using oz::viewer::print_effective_dpi;
 using oz::viewer::print_eligibility_input;
 using oz::viewer::print_error;
-using oz::viewer::print_page_rect;
 using oz::viewer::compose_pbgra_over_white_to_bgr24;
-using oz::viewer::compute_print_page_layout;
-using oz::viewer::print_caps_valid;
-using oz::viewer::print_spool_outcome;
-using oz::viewer::print_spool_seam;
-using oz::viewer::run_single_page_spool;
 
 print_eligibility_input make_eligible() {
     print_eligibility_input in{};
@@ -117,7 +109,7 @@ void test_eligibility_and_command_state_agree() {
     }
 
     // A pending/in-flight print disables every sibling command (menu,
-// context-derived, and shortcut states share the same context).
+    // context-derived, and shortcut states share the same context).
     {
         oz::viewer::ui_command_context ctx = to_ctx(make_eligible());
         ctx.print_busy = true;
@@ -128,71 +120,6 @@ void test_eligibility_and_command_state_agree() {
         CHECK(!oz::viewer::derive_command_state(oz::viewer::ui_command_id::edit_rotate_right, ctx).enabled);
         CHECK(!oz::viewer::derive_command_state(oz::viewer::ui_command_id::edit_undo, ctx).enabled);
     }
-}
-
-void test_page_layout() {
-    // Landscape source centered on a square page.
-    {
-        const print_page_rect r = compute_print_page_layout(800, 600, 1000, 1000);
-        CHECK(r.valid);
-        CHECK(r.width == 1000);
-        CHECK(r.height == 750);
-        CHECK(r.x == 0);
-        CHECK(r.y == 125);
-    }
-    // Portrait source centered on a square page.
-    {
-        const print_page_rect r = compute_print_page_layout(600, 800, 1000, 1000);
-        CHECK(r.valid);
-        CHECK(r.width == 750);
-        CHECK(r.height == 1000);
-        CHECK(r.x == 125);
-        CHECK(r.y == 0);
-    }
-    // Exact fit covers the whole page.
-    {
-        const print_page_rect r = compute_print_page_layout(100, 100, 100, 100);
-        CHECK(r.valid);
-        CHECK(r.x == 0 && r.y == 0 && r.width == 100 && r.height == 100);
-    }
-    // Tiny source upscales to the page (single page, no tiling).
-    {
-        const print_page_rect r = compute_print_page_layout(1, 1, 100, 100);
-        CHECK(r.valid);
-        CHECK(r.width == 100 && r.height == 100);
-    }
-    // Destination never exceeds the caps and preserves aspect.
-    {
-        const print_page_rect r = compute_print_page_layout(1600, 900, 1024, 768);
-        CHECK(r.valid);
-        CHECK(r.width <= 1024 && r.height <= 768);
-        CHECK(r.x >= 0 && r.y >= 0);
-        CHECK(r.x + r.width <= 1024 && r.y + r.height <= 768);
-        // 16:9 into 4:3 caps is width-bound.
-        CHECK(r.width == 1024);
-        CHECK(r.height == 576);
-    }
-    // Invalid inputs are rejected, never clamped silently.
-    CHECK(!compute_print_page_layout(0, 600, 1000, 1000).valid);
-    CHECK(!compute_print_page_layout(800, 0, 1000, 1000).valid);
-    CHECK(!compute_print_page_layout(800, 600, 0, 1000).valid);
-    CHECK(!compute_print_page_layout(800, 600, 1000, 0).valid);
-    CHECK(!compute_print_page_layout(-800, 600, 1000, 1000).valid);
-}
-
-void test_caps_and_dpi() {
-    CHECK(print_caps_valid(print_caps{100, 100, 300, 300}));
-    CHECK(!print_caps_valid(print_caps{0, 100, 300, 300}));
-    CHECK(!print_caps_valid(print_caps{100, 0, 300, 300}));
-    CHECK(!print_caps_valid(print_caps{-100, 100, 300, 300}));
-
-    // LOGPIXELS is diagnostics-only with a 300-DPI fallback.
-    CHECK(print_effective_dpi(300) == 300);
-    CHECK(print_effective_dpi(600) == 600);
-    CHECK(print_effective_dpi(96) == 96);
-    CHECK(print_effective_dpi(0) == 300);
-    CHECK(print_effective_dpi(-1) == 300);
-    CHECK(print_effective_dpi(99999) == 300);
 }
 
 void test_composition() {
@@ -273,139 +200,11 @@ void test_composition() {
     }
 }
 
-void test_request_identity() {
-    CHECK(print_completion_is_for_pending(true, 5, 5));
-    CHECK(!print_completion_is_for_pending(false, 5, 5));  // no pending print
-    CHECK(!print_completion_is_for_pending(true, 5, 6));   // stale completion
-    CHECK(!print_completion_is_for_pending(true, 0, 0));   // zero ids never match
-    CHECK(!print_completion_is_for_pending(true, 5, 0));
-}
-
-struct recording_seam {
-    std::vector<std::string> calls;
-    bool doc_ok = true;
-    bool page_ok = true;
-    bool stretch_ok = true;
-    bool end_page_ok = true;
-    bool end_doc_ok = true;
-    bool abort_called = false;
-    int abort_count = 0;
-
-    print_spool_seam seam() {
-        print_spool_seam s;
-        s.begin_doc = [&]() -> bool {
-            calls.push_back("begin_doc");
-            return doc_ok;
-        };
-        s.begin_page = [&]() -> bool {
-            calls.push_back("begin_page");
-            return page_ok;
-        };
-        s.stretch = [&]() -> bool {
-            calls.push_back("stretch");
-            return stretch_ok;
-        };
-        s.end_page = [&]() -> bool {
-            calls.push_back("end_page");
-            return end_page_ok;
-        };
-        s.end_doc = [&]() -> bool {
-            calls.push_back("end_doc");
-            return end_doc_ok;
-        };
-        s.abort = [&]() { abort_called = true; ++abort_count; };
-        return s;
-    }
-};
-
-void test_spool_success_order() {
-    recording_seam rec;
-    const std::function<bool()> never_cancel;
-    const auto out = run_single_page_spool(rec.seam(), never_cancel);
-    CHECK(out == print_spool_outcome::printed);
-    CHECK(rec.calls.size() == 5);
-    if (rec.calls.size() == 5) {
-        CHECK(rec.calls[0] == "begin_doc");
-        CHECK(rec.calls[1] == "begin_page");
-        CHECK(rec.calls[2] == "stretch");
-        CHECK(rec.calls[3] == "end_page");
-        CHECK(rec.calls[4] == "end_doc");
-    }
-    CHECK(!rec.abort_called);
-    CHECK(rec.abort_count == 0);
-}
-
-void test_spool_cancel_before_start_makes_no_call() {
-    recording_seam rec;
-    const auto out = run_single_page_spool(rec.seam(), [] { return true; });
-    CHECK(out == print_spool_outcome::cancelled);
-    CHECK(rec.calls.empty());
-    CHECK(!rec.abort_called);
-    CHECK(rec.abort_count == 0);
-}
-
-void test_spool_failure_abort_paths() {
-    // StartDoc failure: no page started, no abort needed.
-    {
-        recording_seam rec;
-        rec.doc_ok = false;
-        const auto out = run_single_page_spool(rec.seam(), {});
-        CHECK(out == print_spool_outcome::spool_failed);
-        CHECK(rec.calls.size() == 1);
-        CHECK(!rec.abort_called);
-        CHECK(rec.abort_count == 0);
-    }
-    // Every post-StartDoc failure aborts the partial job.
-    for (int stage = 0; stage < 3; ++stage) {
-        recording_seam rec;
-        if (stage == 0) rec.page_ok = false;
-        if (stage == 1) rec.stretch_ok = false;
-        if (stage == 2) rec.end_page_ok = false;
-        const auto out = run_single_page_spool(rec.seam(), {});
-        CHECK(out == print_spool_outcome::spool_failed);
-        CHECK(rec.abort_called);
-        CHECK(rec.abort_count == 1);
-    }
-    // EndDoc failure: post-StartDoc failure, so abort the job once.
-    {
-        recording_seam rec;
-        rec.end_doc_ok = false;
-        const auto out = run_single_page_spool(rec.seam(), {});
-        CHECK(out == print_spool_outcome::spool_failed);
-        CHECK(rec.calls.size() == 5);
-        CHECK(rec.abort_called);
-        CHECK(rec.abort_count == 1);
-    }
-    // Mid-job cancellation aborts and reports cancelled.
-    {
-        recording_seam rec;
-        int polls = 0;
-        auto cancel_after_start = [&]() -> bool { return ++polls >= 2; };
-        const auto out = run_single_page_spool(rec.seam(), cancel_after_start);
-        CHECK(out == print_spool_outcome::cancelled);
-        CHECK(rec.abort_called);
-        CHECK(rec.abort_count == 1);
-        CHECK(rec.calls.size() < 5);
-    }
-    // A null seam fails closed without crashing.
-    {
-        print_spool_seam empty;
-        const auto out = run_single_page_spool(empty, {});
-        CHECK(out == print_spool_outcome::spool_failed);
-    }
-}
-
 }  // namespace
 
 int main() {
     test_eligibility_and_command_state_agree();
-    test_page_layout();
-    test_caps_and_dpi();
     test_composition();
-    test_request_identity();
-    test_spool_success_order();
-    test_spool_cancel_before_start_makes_no_call();
-    test_spool_failure_abort_paths();
 
     std::printf("print_job_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

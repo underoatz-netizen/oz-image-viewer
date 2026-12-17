@@ -1,10 +1,10 @@
-// oz/viewer/print_job.hpp - Stage 9.8 pure single-page fit-to-page print seams.
+// oz/viewer/print_job.hpp - pure print pixel/preview helpers and eligibility seams.
 //
-// Dependency-free policy layer between the interactive Print wiring in
-// main.cpp and the single-flight print_controller worker. Everything here is
-// pure (no HWND, no HDC, no GDI, no filesystem, no threads) so the
-// eligibility, page-layout, premultiplied alpha-white composition, request
-// identity, and GDI spool-call sequencing contracts are deterministically
+// Dependency-free policy/helper layer between the interactive Print dialog
+// (print_dialog.cpp / print_worker.cpp) and the layout math (print_layout.hpp,
+// the single layout truth). Everything here is pure (no HWND, no HDC, no GDI,
+// no filesystem, no threads) so the eligibility, premultiplied alpha-white
+// composition, and preview thumbnail/rotation contracts are deterministically
 // testable without a printer:
 //
 //   - print_command_enabled: interactive-only eligibility. Enabled only with a
@@ -12,22 +12,17 @@
 //     (pathless clipboard documents are ineligible), and no modal/busy state
 //     (crop, resize, save, copy, print). Benchmark/noninteractive callers pass
 //     interactive=false and are always rejected.
-//   - compute_print_page_layout: one-page fit-to-page destination in device
-//     pixels, aspect-preserving and centered on HORZRES x VERTRES.
 //   - compose_pbgra_over_white_to_bgr24: canonical premultiplied BGRA8 over
 //     opaque white into a validated top-down 24-bpp BGR DIB with DWORD-aligned
 //     rows. Exact integer matte: out = premul + (255 - alpha).
-//   - print_completion_is_for_pending: production request-identity gate; a
-//     completion is accepted only for the pending request id.
-//   - run_single_page_spool: spool-call sequencer over an injectable seam.
-//     StartDoc/StartPage/StretchDIBits/EndPage/EndDoc with AbortDoc on every
-//     post-start failure or cancellation. Cancellation before StartDoc makes
-//     no spool call at all.
+//   - make_print_preview_thumbnail / rotate_bgr24_quarters: pure preview
+//     thumbnail downscale and quarter-turn rotation helpers.
 //
-// Never throws. Single page only: no preview, no pagination, no color
-// management, no file export, no renderer readback.
+// Never throws. No pagination/color management/file export/renderer readback.
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -37,13 +32,24 @@
 
 namespace oz::viewer {
 
+namespace print_job_detail {
+inline bool cancel_requested(const std::function<bool()>& cancel_check) noexcept {
+    if (!static_cast<bool>(cancel_check)) {
+        return false;
+    }
+    try {
+        return static_cast<bool>(cancel_check());
+    } catch (...) {
+        return false;
+    }
+}
+}  // namespace print_job_detail
+
 // Bounded error taxonomy for the Print worker. `none` is the only success
-// value. `dialog_cancelled` is produced on the UI thread only (the user
-// dismissed PrintDlgEx); the worker never reports it.
+// value.
 enum class print_error {
     none,
-    cancelled,         // cooperative cancellation (worker teardown / user cancel mid-job)
-    dialog_cancelled,  // PrintDlgEx dismissed without PD_RESULT_PRINT (quiet, no spool call)
+    cancelled,         // cooperative cancellation (dialog cancel/teardown mid-job)
     invalid_request,   // missing source/path, bad capture, fail-closed Editing-OFF commands
     admission_denied,  // composed DIB exceeds the memory budget
     acquire_failed,    // stable source acquisition/decode/identity check failed
@@ -56,7 +62,6 @@ enum class print_error {
     switch (error) {
         case print_error::none: return "none";
         case print_error::cancelled: return "cancelled";
-        case print_error::dialog_cancelled: return "dialog_cancelled";
         case print_error::invalid_request: return "invalid_request";
         case print_error::admission_denied: return "admission_denied";
         case print_error::acquire_failed: return "acquire_failed";
@@ -65,71 +70,6 @@ enum class print_error {
         case print_error::spool_failed: return "spool_failed";
     }
     return "unknown";
-}
-
-// --- printer caps -----------------------------------------------------------
-
-// Raw device caps snapshot. LOGPIXELS values are diagnostics only; the page
-// layout is computed in device pixels (HORZRES x VERTRES).
-struct print_caps {
-    int horzres = 0;
-    int vertres = 0;
-    int logpixelsx = 0;
-    int logpixelsy = 0;
-};
-
-// A caps snapshot is usable only with positive printable dimensions.
-[[nodiscard]] inline bool print_caps_valid(const print_caps& caps) noexcept {
-    return caps.horzres > 0 && caps.vertres > 0;
-}
-
-// Diagnostic DPI only. Invalid LOGPIXELS values fall back to 300 DPI so a
-// broken driver string can never poison the layout (which never consumes DPI).
-[[nodiscard]] inline int print_effective_dpi(int logpixels) noexcept {
-    return (logpixels > 0 && logpixels <= 4800) ? logpixels : 300;
-}
-
-// --- page layout ------------------------------------------------------------
-
-struct print_page_rect {
-    int x = 0;
-    int y = 0;
-    int width = 0;
-    int height = 0;
-    bool valid = false;
-};
-
-// Single-page fit-to-page destination: the source aspect is preserved, scaled
-// to the largest size that fits HORZRES x VERTRES, centered. Invalid when any
-// input dimension is not positive or the scaled size underflows.
-[[nodiscard]] inline print_page_rect compute_print_page_layout(
-    int src_width, int src_height, int horzres, int vertres) noexcept {
-    print_page_rect out;
-    try {
-        if (src_width <= 0 || src_height <= 0 || horzres <= 0 || vertres <= 0) {
-            return out;
-        }
-        const double scale_w = static_cast<double>(horzres) / static_cast<double>(src_width);
-        const double scale_h = static_cast<double>(vertres) / static_cast<double>(src_height);
-        double scale = (scale_w < scale_h) ? scale_w : scale_h;
-        if (!(scale > 0.0)) {
-            return out;
-        }
-        const long long dw = static_cast<long long>(static_cast<double>(src_width) * scale);
-        const long long dh = static_cast<long long>(static_cast<double>(src_height) * scale);
-        if (dw < 1 || dh < 1 || dw > horzres || dh > vertres) {
-            return out;
-        }
-        out.width = static_cast<int>(dw);
-        out.height = static_cast<int>(dh);
-        out.x = (horzres - out.width) / 2;
-        out.y = (vertres - out.height) / 2;
-        out.valid = true;
-        return out;
-    } catch (...) {
-        print_page_rect invalid;
-        return invalid;
-    }
 }
 
 // --- premultiplied alpha-white composition ----------------------------------
@@ -224,6 +164,360 @@ struct print_bgr24_dib {
     }
 }
 
+// --- preview thumbnail / rotation helpers -----------------------------------
+//
+// Pure preview helpers (no GDI/Win32): white-matted BGR24 area-average
+// downscale (never upscale) and BGR24 quarter-turn rotation. Same admission
+// error taxonomy and DWORD-aligned top-down DIB layout as the print DIB.
+
+[[nodiscard]] inline print_bgr24_dib make_print_preview_thumbnail(
+    const std::uint8_t* pbgra, std::int32_t width, std::int32_t height,
+    std::int32_t src_stride, std::int32_t max_dim = 256,
+    std::size_t memory_budget = 0,
+    const std::function<bool()>& cancel_check = {}) noexcept {
+    print_bgr24_dib out;
+    try {
+        if (pbgra == nullptr || width <= 0 || height <= 0 || width > 65535 ||
+            height > 65535 || max_dim <= 0) {
+            out.error = print_error::invalid_request;
+            return out;
+        }
+        if (src_stride < width * 4) {
+            out.error = print_error::invalid_request;
+            return out;
+        }
+        if (print_job_detail::cancel_requested(cancel_check)) {
+            out.error = print_error::cancelled;
+            return out;
+        }
+        // No upscale: destination fits inside the source and max_dim.
+        const std::int32_t longest = std::max(width, height);
+        std::int32_t dst_w = width;
+        std::int32_t dst_h = height;
+        if (longest > max_dim) {
+            const double scale = static_cast<double>(max_dim) /
+                                 static_cast<double>(longest);
+            const long long dw =
+                static_cast<long long>(std::llround(static_cast<double>(width) * scale));
+            const long long dh =
+                static_cast<long long>(std::llround(static_cast<double>(height) * scale));
+            dst_w = static_cast<std::int32_t>(std::max<long long>(1, std::min<long long>(max_dim, dw)));
+            dst_h = static_cast<std::int32_t>(std::max<long long>(1, std::min<long long>(max_dim, dh)));
+        }
+        const std::uint64_t row_bytes = static_cast<std::uint64_t>(dst_w) * 3u;
+        const std::uint64_t aligned_row = (row_bytes + 3u) & ~std::uint64_t{3u};
+        const std::uint64_t required =
+            aligned_row * static_cast<std::uint64_t>(dst_h);
+        constexpr std::uint64_t kMaxDibBytes = std::uint64_t{2u} << 30u;
+        if (required == 0 || required > kMaxDibBytes ||
+            aligned_row > static_cast<std::uint64_t>(INT32_MAX)) {
+            out.error = print_error::invalid_request;
+            return out;
+        }
+        if (memory_budget > 0 && required > memory_budget) {
+            out.error = print_error::admission_denied;
+            return out;
+        }
+        std::vector<std::uint8_t> bgr;
+        try {
+            bgr.resize(static_cast<std::size_t>(required), 0);
+        } catch (const std::bad_alloc&) {
+            out.error = print_error::materialize_failed;
+            return out;
+        } catch (const std::length_error&) {
+            out.error = print_error::materialize_failed;
+            return out;
+        }
+        const std::size_t dst_stride = static_cast<std::size_t>(aligned_row);
+        for (std::int32_t dy = 0; dy < dst_h; ++dy) {
+            if (print_job_detail::cancel_requested(cancel_check)) {
+                out.error = print_error::cancelled;
+                out.pixels.clear();
+                return out;
+            }
+            const std::int32_t sy0 = static_cast<std::int32_t>(
+                (static_cast<long long>(dy) * height) / dst_h);
+            std::int32_t sy1 = static_cast<std::int32_t>(
+                (static_cast<long long>(dy + 1) * height) / dst_h);
+            if (sy1 <= sy0) {
+                sy1 = sy0 + 1;
+            }
+            std::uint8_t* dst_row =
+                bgr.data() + static_cast<std::size_t>(dy) * dst_stride;
+            for (std::int32_t dx = 0; dx < dst_w; ++dx) {
+                if ((dx & 31) == 0 &&
+                    print_job_detail::cancel_requested(cancel_check)) {
+                    out.error = print_error::cancelled;
+                    out.pixels.clear();
+                    return out;
+                }
+                const std::int32_t sx0 = static_cast<std::int32_t>(
+                    (static_cast<long long>(dx) * width) / dst_w);
+                std::int32_t sx1 = static_cast<std::int32_t>(
+                    (static_cast<long long>(dx + 1) * width) / dst_w);
+                if (sx1 <= sx0) {
+                    sx1 = sx0 + 1;
+                }
+                std::uint64_t sum_b = 0, sum_g = 0, sum_r = 0, sum_a = 0;
+                std::uint64_t area = 0;
+                for (std::int32_t sy = sy0; sy < sy1 && sy < height; ++sy) {
+                    const std::uint8_t* src_row =
+                        pbgra + static_cast<std::size_t>(sy) *
+                                    static_cast<std::size_t>(src_stride);
+                    for (std::int32_t sx = sx0; sx < sx1 && sx < width; ++sx) {
+                        sum_b += src_row[sx * 4 + 0];
+                        sum_g += src_row[sx * 4 + 1];
+                        sum_r += src_row[sx * 4 + 2];
+                        sum_a += src_row[sx * 4 + 3];
+                        ++area;
+                    }
+                }
+                if (area == 0) {
+                    dst_row[dx * 3 + 0] = 255;
+                    dst_row[dx * 3 + 1] = 255;
+                    dst_row[dx * 3 + 2] = 255;
+                    continue;
+                }
+                // Exact white matte then average: avg(premul + (255 - alpha)).
+                const std::uint64_t white = area * 255u;
+                std::uint64_t cb = (sum_b + white - sum_a + area / 2u) / area;
+                std::uint64_t cg = (sum_g + white - sum_a + area / 2u) / area;
+                std::uint64_t cr = (sum_r + white - sum_a + area / 2u) / area;
+                dst_row[dx * 3 + 0] = static_cast<std::uint8_t>(cb > 255u ? 255u : cb);
+                dst_row[dx * 3 + 1] = static_cast<std::uint8_t>(cg > 255u ? 255u : cg);
+                dst_row[dx * 3 + 2] = static_cast<std::uint8_t>(cr > 255u ? 255u : cr);
+            }
+        }
+        out.pixels = std::move(bgr);
+        out.width = dst_w;
+        out.height = dst_h;
+        out.stride = static_cast<std::int32_t>(aligned_row);
+        out.error = print_error::none;
+        return out;
+    } catch (...) {
+        print_bgr24_dib failed;
+        failed.error = print_error::materialize_failed;
+        return failed;
+    }
+}
+
+// Area-average downscale of an already white-matted opaque BGR24 DIB. Never
+// upscales. Same admission errors/budget semantics as the DIB helpers.
+[[nodiscard]] inline print_bgr24_dib make_print_preview_thumbnail_from_bgr24(
+    const print_bgr24_dib& src, std::int32_t max_dim = 256,
+    std::size_t memory_budget = 0,
+    const std::function<bool()>& cancel_check = {}) noexcept {
+    print_bgr24_dib out;
+    try {
+        if (!src.is_valid() || max_dim <= 0) {
+            out.error = print_error::invalid_request;
+            return out;
+        }
+        if (print_job_detail::cancel_requested(cancel_check)) {
+            out.error = print_error::cancelled;
+            return out;
+        }
+        const std::int32_t width = src.width;
+        const std::int32_t height = src.height;
+        const std::int32_t longest = std::max(width, height);
+        std::int32_t dst_w = width;
+        std::int32_t dst_h = height;
+        if (longest > max_dim) {
+            const double scale = static_cast<double>(max_dim) /
+                                 static_cast<double>(longest);
+            const long long dw =
+                static_cast<long long>(std::llround(static_cast<double>(width) * scale));
+            const long long dh =
+                static_cast<long long>(std::llround(static_cast<double>(height) * scale));
+            dst_w = static_cast<std::int32_t>(std::max<long long>(1, std::min<long long>(max_dim, dw)));
+            dst_h = static_cast<std::int32_t>(std::max<long long>(1, std::min<long long>(max_dim, dh)));
+        }
+        const std::uint64_t aligned_row =
+            ((static_cast<std::uint64_t>(dst_w) * 3u) + 3u) & ~std::uint64_t{3u};
+        const std::uint64_t required =
+            aligned_row * static_cast<std::uint64_t>(dst_h);
+        constexpr std::uint64_t kMaxDibBytes = std::uint64_t{2u} << 30u;
+        if (required == 0 || required > kMaxDibBytes ||
+            aligned_row > static_cast<std::uint64_t>(INT32_MAX)) {
+            out.error = print_error::invalid_request;
+            return out;
+        }
+        if (memory_budget > 0 && required > memory_budget) {
+            out.error = print_error::admission_denied;
+            return out;
+        }
+        std::vector<std::uint8_t> bgr;
+        try {
+            bgr.resize(static_cast<std::size_t>(required), 0);
+        } catch (const std::bad_alloc&) {
+            out.error = print_error::materialize_failed;
+            return out;
+        } catch (const std::length_error&) {
+            out.error = print_error::materialize_failed;
+            return out;
+        }
+        const std::size_t dst_stride = static_cast<std::size_t>(aligned_row);
+        for (std::int32_t dy = 0; dy < dst_h; ++dy) {
+            if (print_job_detail::cancel_requested(cancel_check)) {
+                out.error = print_error::cancelled;
+                out.pixels.clear();
+                return out;
+            }
+            const std::int32_t sy0 = static_cast<std::int32_t>(
+                (static_cast<long long>(dy) * height) / dst_h);
+            std::int32_t sy1 = static_cast<std::int32_t>(
+                (static_cast<long long>(dy + 1) * height) / dst_h);
+            if (sy1 <= sy0) {
+                sy1 = sy0 + 1;
+            }
+            std::uint8_t* dst_row =
+                bgr.data() + static_cast<std::size_t>(dy) * dst_stride;
+            for (std::int32_t dx = 0; dx < dst_w; ++dx) {
+                if ((dx & 31) == 0 &&
+                    print_job_detail::cancel_requested(cancel_check)) {
+                    out.error = print_error::cancelled;
+                    out.pixels.clear();
+                    return out;
+                }
+                const std::int32_t sx0 = static_cast<std::int32_t>(
+                    (static_cast<long long>(dx) * width) / dst_w);
+                std::int32_t sx1 = static_cast<std::int32_t>(
+                    (static_cast<long long>(dx + 1) * width) / dst_w);
+                if (sx1 <= sx0) {
+                    sx1 = sx0 + 1;
+                }
+                std::uint64_t sum_b = 0, sum_g = 0, sum_r = 0;
+                std::uint64_t area = 0;
+                for (std::int32_t sy = sy0; sy < sy1 && sy < height; ++sy) {
+                    const std::uint8_t* src_row =
+                        src.pixels.data() +
+                        static_cast<std::size_t>(sy) *
+                            static_cast<std::size_t>(src.stride);
+                    for (std::int32_t sx = sx0; sx < sx1 && sx < width; ++sx) {
+                        sum_b += src_row[sx * 3 + 0];
+                        sum_g += src_row[sx * 3 + 1];
+                        sum_r += src_row[sx * 3 + 2];
+                        ++area;
+                    }
+                }
+                if (area == 0) {
+                    dst_row[dx * 3 + 0] = 255;
+                    dst_row[dx * 3 + 1] = 255;
+                    dst_row[dx * 3 + 2] = 255;
+                    continue;
+                }
+                std::uint64_t cb = (sum_b + area / 2u) / area;
+                std::uint64_t cg = (sum_g + area / 2u) / area;
+                std::uint64_t cr = (sum_r + area / 2u) / area;
+                dst_row[dx * 3 + 0] = static_cast<std::uint8_t>(cb > 255u ? 255u : cb);
+                dst_row[dx * 3 + 1] = static_cast<std::uint8_t>(cg > 255u ? 255u : cg);
+                dst_row[dx * 3 + 2] = static_cast<std::uint8_t>(cr > 255u ? 255u : cr);
+            }
+        }
+        out.pixels = std::move(bgr);
+        out.width = dst_w;
+        out.height = dst_h;
+        out.stride = static_cast<std::int32_t>(aligned_row);
+        out.error = print_error::none;
+        return out;
+    } catch (...) {
+        print_bgr24_dib failed;
+        failed.error = print_error::materialize_failed;
+        return failed;
+    }
+}
+
+// Rotate a white-matted BGR24 DIB clockwise by `quarters` quarter turns
+// (normalized mod 4; negative values rotate counter-clockwise).
+[[nodiscard]] inline print_bgr24_dib rotate_bgr24_quarters(
+    const print_bgr24_dib& src, int quarters,
+    std::size_t memory_budget = 0,
+    const std::function<bool()>& cancel_check = {}) noexcept {
+    print_bgr24_dib out;
+    try {
+        if (!src.is_valid()) {
+            out.error = print_error::invalid_request;
+            return out;
+        }
+        int q = quarters % 4;
+        if (q < 0) {
+            q += 4;
+        }
+        const bool swap_dims = (q & 1) != 0;
+        const std::int32_t dst_w = swap_dims ? src.height : src.width;
+        const std::int32_t dst_h = swap_dims ? src.width : src.height;
+        const std::uint64_t aligned_row =
+            ((static_cast<std::uint64_t>(dst_w) * 3u) + 3u) & ~std::uint64_t{3u};
+        const std::uint64_t required = aligned_row * static_cast<std::uint64_t>(dst_h);
+        constexpr std::uint64_t kMaxDibBytes = std::uint64_t{2u} << 30u;
+        if (required == 0 || required > kMaxDibBytes ||
+            aligned_row > static_cast<std::uint64_t>(INT32_MAX)) {
+            out.error = print_error::invalid_request;
+            return out;
+        }
+        if (memory_budget > 0 && required > memory_budget) {
+            out.error = print_error::admission_denied;
+            return out;
+        }
+        std::vector<std::uint8_t> pixels;
+        try {
+            pixels.resize(static_cast<std::size_t>(required), 0);
+        } catch (const std::bad_alloc&) {
+            out.error = print_error::materialize_failed;
+            return out;
+        } catch (const std::length_error&) {
+            out.error = print_error::materialize_failed;
+            return out;
+        }
+        const std::size_t dst_stride = static_cast<std::size_t>(aligned_row);
+        for (std::int32_t y = 0; y < src.height; ++y) {
+            if (print_job_detail::cancel_requested(cancel_check)) {
+                out.error = print_error::cancelled;
+                out.pixels.clear();
+                return out;
+            }
+            const std::uint8_t* src_row =
+                src.pixels.data() +
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(src.stride);
+            for (std::int32_t x = 0; x < src.width; ++x) {
+                std::int32_t dx = x;
+                std::int32_t dy = y;
+                switch (q) {
+                    case 1:  // 90 CW: (x, y) -> (h - 1 - y, x)
+                        dx = src.height - 1 - y;
+                        dy = x;
+                        break;
+                    case 2:  // 180
+                        dx = src.width - 1 - x;
+                        dy = src.height - 1 - y;
+                        break;
+                    case 3:  // 90 CCW: (x, y) -> (y, w - 1 - x)
+                        dx = y;
+                        dy = src.width - 1 - x;
+                        break;
+                    default:
+                        break;
+                }
+                std::uint8_t* dst_row =
+                    pixels.data() + static_cast<std::size_t>(dy) * dst_stride;
+                dst_row[dx * 3 + 0] = src_row[x * 3 + 0];
+                dst_row[dx * 3 + 1] = src_row[x * 3 + 1];
+                dst_row[dx * 3 + 2] = src_row[x * 3 + 2];
+            }
+        }
+        out.pixels = std::move(pixels);
+        out.width = dst_w;
+        out.height = dst_h;
+        out.stride = static_cast<std::int32_t>(aligned_row);
+        out.error = print_error::none;
+        return out;
+    } catch (...) {
+        print_bgr24_dib failed;
+        failed.error = print_error::materialize_failed;
+        return failed;
+    }
+}
+
 // --- eligibility ------------------------------------------------------------
 
 struct print_eligibility_input {
@@ -256,111 +550,6 @@ struct print_eligibility_input {
         return false;
     }
     return true;
-}
-
-// --- request identity -------------------------------------------------------
-
-// Production request-identity gate for print completions. Mirrors the
-// UI-thread guard in the viewer's handle_print_completion exactly: a
-// completion is eligible only when a print is pending AND its request ID
-// matches the pending request. Never throws.
-[[nodiscard]] inline bool print_completion_is_for_pending(
-    bool has_pending, std::uint64_t pending_request_id,
-    std::uint64_t completion_request_id) noexcept {
-    return has_pending && pending_request_id != 0 &&
-           completion_request_id == pending_request_id;
-}
-
-// --- GDI spool-call seam ----------------------------------------------------
-
-enum class print_spool_outcome {
-    printed,
-    cancelled,
-    spool_failed,
-};
-
-// Injectable single-page spool calls. Production binds these to the real GDI
-// printer-DC functions; tests bind recording fakes. Never throws by contract;
-// a null entry is treated as a spool failure.
-struct print_spool_seam {
-    std::function<bool()> begin_doc;   // StartDoc
-    std::function<bool()> begin_page;  // StartPage
-    std::function<bool()> stretch;     // StretchDIBits for the single page
-    std::function<bool()> end_page;    // EndPage
-    std::function<bool()> end_doc;     // EndDoc
-    std::function<void()> abort;       // AbortDoc
-};
-
-// Run the one-page spool sequence: StartDoc, StartPage, StretchDIBits,
-// EndPage, EndDoc. Cancellation before StartDoc makes no spool call and
-// reports cancelled. AbortDoc runs on every post-StartDoc failure or cancel
-// (including EndDoc failure) so a partial job never lingers in the spooler.
-// Never throws.
-[[nodiscard]] inline print_spool_outcome run_single_page_spool(
-    const print_spool_seam& seam,
-    const std::function<bool()>& cancel_check) noexcept {
-    try {
-        const auto cancelled = [&]() noexcept -> bool {
-            try {
-                return static_cast<bool>(cancel_check) && cancel_check();
-            } catch (...) {
-                return false;
-            }
-        };
-        const auto abort_now = [&]() noexcept {
-            try {
-                if (static_cast<bool>(seam.abort)) {
-                    seam.abort();
-                }
-            } catch (...) {
-            }
-        };
-        const auto call = [&](const std::function<bool()>& fn) noexcept -> bool {
-            try {
-                return static_cast<bool>(fn) && fn();
-            } catch (...) {
-                return false;
-            }
-        };
-
-        if (cancelled()) {
-            return print_spool_outcome::cancelled;
-        }
-        if (!call(seam.begin_doc)) {
-            return print_spool_outcome::spool_failed;
-        }
-        if (cancelled()) {
-            abort_now();
-            return print_spool_outcome::cancelled;
-        }
-        if (!call(seam.begin_page)) {
-            abort_now();
-            return print_spool_outcome::spool_failed;
-        }
-        if (cancelled()) {
-            abort_now();
-            return print_spool_outcome::cancelled;
-        }
-        if (!call(seam.stretch)) {
-            abort_now();
-            return print_spool_outcome::spool_failed;
-        }
-        if (!call(seam.end_page)) {
-            abort_now();
-            return print_spool_outcome::spool_failed;
-        }
-        if (cancelled()) {
-            abort_now();
-            return print_spool_outcome::cancelled;
-        }
-        if (!call(seam.end_doc)) {
-            abort_now();
-            return print_spool_outcome::spool_failed;
-        }
-        return print_spool_outcome::printed;
-    } catch (...) {
-        return print_spool_outcome::spool_failed;
-    }
 }
 
 }  // namespace oz::viewer

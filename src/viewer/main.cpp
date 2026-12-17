@@ -56,7 +56,7 @@
 #include "clipboard_input.hpp"
 #include "paste_install.hpp"
 #include "copy_controller.hpp"
-#include "print_controller.hpp"
+#include "print_worker.hpp"
 #include "print_dialog.hpp"
 #include "print_job.hpp"
 #include "drop_classify.hpp"
@@ -130,7 +130,6 @@ constexpr UINT kMsgEditComplete   = WM_APP + 3;
 constexpr UINT kMsgSaveComplete   = WM_APP + 4;
 #endif
 constexpr UINT kMsgCopyComplete   = WM_APP + 5;
-constexpr UINT kMsgPrintComplete  = WM_APP + 6;
 constexpr UINT_PTR kNavBenchTimerId = 1001;
 
 constexpr int kIdFileOpen = 101;
@@ -343,21 +342,12 @@ struct app_state {
     };
     std::optional<pending_copy_state> pending_copy;
 
-    // Stage 9.8: Lazy, single-flight Print worker & controller (interactive
-    // only; never created in benchmark modes, so startup performs no printer
-    // discovery). At most one pending/in-flight print; the worker owns the
-    // transferred printer DC and never touches the renderer, history, dirty
-    // state, or the save checkpoint.
-    std::unique_ptr<oz::viewer::print_controller> print_ctrl;
-    bool print_ctrl_started = false;
+    // Stage 9.8: Modal Print dialog in-progress flag (interactive only; never
+    // set in benchmark modes, so startup performs no printer discovery). The
+    // dialog owns the preview/print worker threads and every GDI/DC resource,
+    // and never touches the renderer, history, dirty state, or the save
+    // checkpoint.
     bool print_dialog_in_progress = false;
-    struct pending_print_state {
-        std::uint64_t request_id = 0;
-        std::uint64_t document_instance_id = 0;
-        std::uint64_t diagnostic_revision = 0;
-        std::uint64_t document_generation = 0;
-    };
-    std::optional<pending_print_state> pending_print;
 
     // Stage 4 ViewState and interaction tracking
     oz::viewer_core::view_state view;
@@ -687,6 +677,8 @@ std::shared_ptr<oz::viewer_core::decoded_image_data> wrap_registry_result(
     img->src_width = reg.image.src_width;
     img->src_height = reg.image.src_height;
     img->codec = reg.image.codec;
+    img->dpi_x = reg.image.dpi_x;
+    img->dpi_y = reg.image.dpi_y;
     return img;
 }
 
@@ -1295,6 +1287,8 @@ bool try_commit_candidate(app_state& app,
                     buf->dimensions = {candidate->width, candidate->height};
                     buf->stride = candidate->stride;
                     buf->pixels = candidate->pixels;
+                    buf->dpi_x = candidate->dpi_x;
+                    buf->dpi_y = candidate->dpi_y;
                     app.full_res_source = std::move(buf);
                 } else {
                     app.full_res_source.reset();
@@ -1730,7 +1724,7 @@ static void update_chrome_status(app_state& app) {
             info.state_label = oz::viewer::viewer_string(IDS_STATE_CROP_MODE);
         } else if (app.pending_save.has_value() || (app.save_ctrl && app.save_ctrl->is_active())) {
             info.state_label = oz::viewer::viewer_string(IDS_STATE_SAVING);
-        } else if (app.pending_print.has_value() || (app.print_ctrl && app.print_ctrl->is_active())) {
+        } else if (app.print_dialog_in_progress) {
             info.state_label = oz::viewer::viewer_string(IDS_STATE_PRINTING);
         } else if (app.pending_resize.has_value() || app.resize_dlg != nullptr) {
             info.state_label = oz::viewer::viewer_string(IDS_STATE_RESIZING);
@@ -1874,6 +1868,8 @@ static bool adopt_acquired_source(app_state& app, const oz::viewer::edit_source_
     upgraded->src_height = source.dimensions.height;
     upgraded->scale_den = 1;
     upgraded->codec = app.current->codec;
+    upgraded->dpi_x = source.dpi_x;
+    upgraded->dpi_y = source.dpi_y;
 
     const auto previous = app.current;
     app.current = upgraded;
@@ -3088,14 +3084,12 @@ static void start_open_file_dialog(app_state& app) {
     }
 }
 
-// True while a Print dialog is in progress, pending, or in flight (or its completion
-// has not been consumed): interactive commands stay disabled until it settles. Print is
-// read-only, so in-flight document switches remain safe; the completion is
-// still accepted only for the matching request/document. Unconditional so
-// both Editing-ON and Editing-OFF paths can gate on it.
+// True while a Print dialog is in progress: interactive commands stay
+// disabled until it returns. Print is read-only, so in-flight document
+// switches remain safe. Unconditional so both Editing-ON and Editing-OFF
+// paths can gate on it.
 static bool is_print_active(const app_state& app) {
-    return app.print_dialog_in_progress || app.pending_print.has_value() ||
-           (app.print_ctrl && app.print_ctrl->is_active());
+    return app.print_dialog_in_progress;
 }
 
 // Launch start_copy_image
@@ -3178,6 +3172,8 @@ static void start_copy_image(app_state& app) {
             buf->dimensions = {app.current->width, app.current->height};
             buf->stride = app.current->stride;
             buf->pixels = app.current->pixels;
+            buf->dpi_x = app.current->dpi_x;
+            buf->dpi_y = app.current->dpi_y;
             req.existing_source = std::move(buf);
         } else {
             req.needs_source_acquisition = true;
@@ -3220,55 +3216,15 @@ static std::wstring widen_bounded_error(const std::string& text, const wchar_t* 
     return wide;
 }
 
-// Bounded user-facing message for a print outcome taxonomy value. `detail`
-// is a worker ASCII diagnostic and is truncated before display. Success,
-// user cancellation, and dialog dismissal are quiet (empty message).
-static std::wstring print_error_ui_message(oz::viewer::print_error error,
-                                           const std::string& detail) {
-    UINT head_id = 0;
-    switch (error) {
-        case oz::viewer::print_error::none:
-        case oz::viewer::print_error::cancelled:
-        case oz::viewer::print_error::dialog_cancelled:
-            return {};
-        case oz::viewer::print_error::invalid_request:
-            head_id = IDS_PRINT_ERR_INVALID;
-            break;
-        case oz::viewer::print_error::admission_denied:
-            head_id = IDS_PRINT_ERR_ADMISSION;
-            break;
-        case oz::viewer::print_error::acquire_failed:
-            head_id = IDS_PRINT_ERR_ACQUIRE;
-            break;
-        case oz::viewer::print_error::materialize_failed:
-            head_id = IDS_PRINT_ERR_MATERIALIZE;
-            break;
-        case oz::viewer::print_error::invalid_caps:
-            head_id = IDS_PRINT_ERR_CAPS;
-            break;
-        case oz::viewer::print_error::spool_failed:
-            head_id = IDS_PRINT_ERR_SPOOL;
-            break;
-    }
-    std::wstring message = oz::viewer::viewer_string(head_id);
-    if (!detail.empty()) {
-        message += L"\n\n";
-        message += widen_bounded_error(detail, L"");
-    }
-    return message;
-}
-
-// Stage 9.8: Print the current file-backed document (interactive File ->
+// PikaView Print: Print the current file-backed document (interactive File ->
 // Print / Ctrl+P). Validates state and captures the document identity, the
 // copied active commands, and the immutable source/baseline exactly like the
-// copy path, then presents the system Print dialog with PD_RETURNDC on the UI thread.
-// Dialog cancellation or apply-only is quiet: no spool call, no state change.
-// A recoverable dialog/COM initialization failure prompts without printing.
-// On explicit Print the HDC transfers exclusively to the single-flight worker,
-// which materializes once and spools a single fit-to-page page. Never mutates
+// copy path, then presents the in-app full-option modal Print dialog
+// (GDI/winspool only) with the live layout preview. The dialog owns the print
+// worker thread and all GDI/handle cleanup on every path. Never mutates
 // source, history, dirty state, or the save checkpoint. Benchmark and
-// navigation-benchmark modes never reach here (guarded at every caller and at
-// entry).
+// navigation-benchmark modes never reach here (guarded at every caller and
+// at entry).
 static void start_print(app_state& app) {
     if (app.benchmark || app.nav_benchmark) return;
     if (!app.have_image || !app.current || !app.doc.has_document) return;
@@ -3288,7 +3244,7 @@ static void start_print(app_state& app) {
         return;
     }
     if (is_print_active(app)) {
-        return;  // Single-flight: at most one pending/in-flight print.
+        return;  // Single-flight: at most one print dialog at a time.
     }
 
     // Command-state gate (defense in depth; mirrors the File menu
@@ -3301,7 +3257,8 @@ static void start_print(app_state& app) {
         }
     }
 
-    oz::viewer::print_work_request req;
+    oz::viewer::print_dialog_request request;
+    auto& req = request.source;
     req.document_generation = app.doc.generation;
 
 #if OZVIEWER_ENABLE_EDITING
@@ -3345,13 +3302,9 @@ static void start_print(app_state& app) {
         req.diagnostic_revision = 0;
 
         if (app.current->scale_den == 1) {
-            auto buf = std::make_shared<oz::viewer::edit_source_buffer>();
-            buf->document_instance_id = req.document_instance_id;
-            buf->source_path = app.doc.active_path;
-            buf->dimensions = {app.current->width, app.current->height};
-            buf->stride = app.current->stride;
-            buf->pixels = app.current->pixels;
-            req.existing_source = std::move(buf);
+            // Share the presented decoded pixels directly (no vector copy;
+            // the worker composes over white from existing_decoded).
+            req.existing_decoded = app.current;
         } else {
             req.needs_source_acquisition = true;
             req.source_path = app.doc.active_path;
@@ -3368,20 +3321,33 @@ static void start_print(app_state& app) {
     req.memory_budget = 0;
 #endif
 
-    // RAII attempt guard: sets app.print_dialog_in_progress before COM/dialog preparation
-    // and keeps is_print_active (and thus current_ui_command_context().print_busy) true
-    // through dialog presentation, handle cleanup, COM teardown, error prompt, and
-    // until pending_print is safely installed.
+    // Natural geometry and embedded DPI (96 fallback) shared with the print
+    // worker layout math; the preview is the currently presented retained
+    // decode (active edits are materialized worker-side).
+    request.preview = app.current;
+    if (req.existing_source && req.existing_source->dimensions.is_valid()) {
+        request.image_width_px = req.existing_source->dimensions.width;
+        request.image_height_px = req.existing_source->dimensions.height;
+        request.dpi_x = req.existing_source->dpi_x;
+        request.dpi_y = req.existing_source->dpi_y;
+    } else {
+        request.image_width_px = (app.current->src_width > 0) ? app.current->src_width : app.current->width;
+        request.image_height_px = (app.current->src_height > 0) ? app.current->src_height : app.current->height;
+        request.dpi_x = app.current->dpi_x;
+        request.dpi_y = app.current->dpi_y;
+    }
+
+    // RAII attempt guard: sets app.print_dialog_in_progress before dialog
+    // preparation and keeps is_print_active (and thus
+    // current_ui_command_context().print_busy) true through the modal dialog,
+    // the dialog-owned print worker, and any error prompt.
     oz::viewer::basic_print_attempt_guard dlg_guard(app, [](app_state& s) {
         update_edit_menu_state(s);
     });
 
-    // Bounded local STA Print Dialog helper with strict S_OK/S_FALSE CoUninitialize balancing.
-    auto dlg_res = oz::viewer::show_print_dialog(app.hwnd);
-
-    if (dlg_res.outcome == oz::viewer::print_dialog_outcome::com_init_failed ||
-        dlg_res.outcome == oz::viewer::print_dialog_outcome::dialog_failed) {
-        // Recoverable error: prompt the user without hanging or quiet-cancelling.
+    const auto dlg_res = oz::viewer::show_print_dialog(app.hwnd, request);
+    if (dlg_res.outcome == oz::viewer::print_dialog_outcome::dialog_failed) {
+        // Recoverable error: prompt the user instead of quiet-cancelling.
         if (!noninteractive_mode(app)) {
             const std::wstring title = oz::viewer::viewer_string(IDS_PRINT_TITLE);
             const std::wstring content = oz::viewer::viewer_string(IDS_PRINT_ERR_DIALOG_FAILED);
@@ -3390,66 +3356,6 @@ static void start_print(app_state& app) {
                 nullptr, MB_OK, MB_ICONWARNING));
         }
         return;
-    }
-
-    if (dlg_res.outcome != oz::viewer::print_dialog_outcome::success_print || dlg_res.hdc == nullptr) {
-        return;  // Dialog cancelled or apply_only: quiet cancellation with all handles freed.
-    }
-
-    // Lazy creation on the first explicit Print: startup and benchmark modes
-    // perform no printer discovery and allocate no print worker.
-    if (!app.print_ctrl) {
-        app.print_ctrl = std::make_unique<oz::viewer::print_controller>();
-        app.print_ctrl->start(app.hwnd, kMsgPrintComplete);
-        app.print_ctrl_started = true;
-    }
-
-    // Keep dlg_res owning the printer DC until submit_request consumes it.
-    app_state::pending_print_state pending;
-    pending.document_instance_id = req.document_instance_id;
-    pending.diagnostic_revision = req.diagnostic_revision;
-    pending.document_generation = app.doc.generation;
-    req.printer_dc = dlg_res.release_hdc();
-    pending.request_id = app.print_ctrl->submit_request(std::move(req));
-    if (pending.request_id == 0) {
-        return;  // Rejected (no DC supplied or raced busy): HDC already released.
-    }
-    app.pending_print = pending;
-
-    // Transition directly to pending_print without leaving any command-enablement gap.
-    dlg_guard.disengage_and_preserve();
-    update_edit_menu_state(app);
-}
-
-// Stage 9.8 print completion (UI thread). Accepted only for the matching
-// request and document; stale completions are discarded quietly. Never
-// mutates source, history, dirty state, or the save checkpoint: success and
-// cancellation are quiet, failures prompt with the bounded outcome message.
-static void handle_print_completion(app_state& app,
-                                    const oz::viewer::print_completion_msg& comp) {
-    const std::uint64_t pending_id =
-        app.pending_print.has_value() ? app.pending_print->request_id : 0;
-    if (!oz::viewer::print_completion_is_for_pending(app.pending_print.has_value(),
-                                                     pending_id,
-                                                     comp.request_id)) {
-        return;  // Stale or replaced request.
-    }
-    const auto pending = *app.pending_print;
-    app.pending_print.reset();
-
-    if (comp.document_generation != app.doc.generation ||
-        comp.document_instance_id != pending.document_instance_id) {
-        return;  // Stale document: report nothing for a document that moved on.
-    }
-
-    const std::wstring message =
-        print_error_ui_message(comp.error, comp.detail);
-    if (!message.empty() && !noninteractive_mode(app)) {
-        const std::wstring title = oz::viewer::viewer_string(IDS_PRINT_TITLE);
-        const std::wstring content = oz::viewer::viewer_string(IDS_PRINT_UNCHANGED);
-        static_cast<void>(oz::viewer::show_prompt(
-            app.hwnd, title.c_str(), message.c_str(),
-            content.c_str(), MB_OK, MB_ICONWARNING));
     }
 }
 
@@ -5279,6 +5185,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                         buf->dimensions = {outcome->image->width, outcome->image->height};
                         buf->stride = outcome->image->stride;
                         buf->pixels = outcome->image->pixels;
+                        buf->dpi_x = outcome->image->dpi_x;
+                        buf->dpi_y = outcome->image->dpi_y;
                         app->full_res_source = std::move(buf);
                     } else {
                         app->full_res_source.reset();
@@ -5516,17 +5424,6 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                             MB_ICONWARNING));
                     }
                 }
-            }
-            update_edit_menu_state(*app);
-            return 0;
-        }
-        case kMsgPrintComplete: {
-            if (!app || app->benchmark || app->nav_benchmark || !app->print_ctrl) {
-                return 0;
-            }
-            auto comps = app->print_ctrl->pop_completions();
-            for (auto& comp : comps) {
-                handle_print_completion(*app, comp);
             }
             update_edit_menu_state(*app);
             return 0;
@@ -6168,12 +6065,6 @@ int wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*lpCmdLine
     if (app.copy_ctrl_started && app.copy_ctrl) {
         app.copy_ctrl->stop();
         app.copy_ctrl_started = false;
-    }
-    if (app.print_ctrl_started && app.print_ctrl) {
-        // Cooperative cancel plus join: a job that already started spooling
-        // is aborted by the worker before it exits.
-        app.print_ctrl->stop();
-        app.print_ctrl_started = false;
     }
     app.cancel_initial_decode.store(true, std::memory_order_relaxed);
     app.cancel_enum.store(true, std::memory_order_relaxed);

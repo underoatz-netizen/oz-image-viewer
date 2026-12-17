@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "packageName": "pikaview",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "platform": "win-x64",
   "entrypoint": "ozviewer.exe",
   "requiredRuntimeDlls": [

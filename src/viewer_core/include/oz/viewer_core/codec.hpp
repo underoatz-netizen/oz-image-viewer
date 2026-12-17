@@ -81,6 +81,8 @@ struct image_info {
     codec_id codec = codec_id::jpeg;
     std::int32_t src_width = 0;   // orientation-adjusted source width
     std::int32_t src_height = 0;  // orientation-adjusted source height
+    double dpi_x = 96.0;          // embedded DPI or 96 fallback
+    double dpi_y = 96.0;
 };
 
 // Canonical decoded image: top-down SDR sRGB premultiplied BGRA8.
@@ -96,7 +98,19 @@ struct decoded_image {
     std::int32_t src_width = 0;
     std::int32_t src_height = 0;
     codec_id codec = codec_id::jpeg;
+    double dpi_x = 96.0;  // embedded DPI (WIC frame / pure metadata) or 96 fallback
+    double dpi_y = 96.0;
 };
+
+// Embedded image DPI (JPEG JFIF/EXIF, PNG pHYs, WebP/AVIF/HEIC EXIF). WIC
+// container formats return 96 here; their decode fills WIC GetResolution.
+struct image_dpi {
+    double x = 96.0;
+    double y = 96.0;
+};
+
+// Pure metadata DPI extraction without pixel decode/COM.
+image_dpi extract_image_dpi(const std::uint8_t* data, std::size_t size) noexcept;
 
 struct decode_result {
     codec_error error = codec_error::none;
@@ -177,7 +191,11 @@ codec_error parse_image_header(const std::uint8_t* data, std::size_t size,
 // lazily initialize COM and create their explicit WIC container decoder on
 // the calling worker thread. TGA is a fully native bounded adapter with no
 // COM/WIC involvement.
+// When `header` is supplied (the image_info already returned by
+// parse_image_header for the same bytes), its embedded DPI is reused instead
+// of scanning the metadata a second time.
 decode_result decode_image(const std::uint8_t* data, std::size_t size,
-                           int scaling_denominator) noexcept;
+                           int scaling_denominator,
+                           const image_info* header = nullptr) noexcept;
 
 }  // namespace oz::viewer_core

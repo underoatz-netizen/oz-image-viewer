@@ -12,15 +12,15 @@ It is built with C++23, Win32, Direct3D 11, DXGI and Direct2D.
 
 ## Project status
 
-**PikaView** version 0.1.2 (formerly **OZ Image Viewer**) is available for 64-bit Windows systems.
+**PikaView** version 0.2.0 (formerly **OZ Image Viewer**) is available for 64-bit Windows systems.
 
-- GitHub Releases: <https://github.com/underoatz-netizen/oz-image-viewer/releases> (v0.1.2: <https://github.com/underoatz-netizen/oz-image-viewer/releases/tag/v0.1.2>)
+- GitHub Releases: <https://github.com/underoatz-netizen/oz-image-viewer/releases> (v0.2.0: <https://github.com/underoatz-netizen/oz-image-viewer/releases/tag/v0.2.0>)
 - Product overview: <https://underoatz-netizen.github.io/software/oz-image-viewer/>
 - Downloads & checksums: <https://underoatz-netizen.github.io/software/oz-image-viewer/downloads/>
 - Release changelog: <https://underoatz-netizen.github.io/software/oz-image-viewer/changelog/>
 - User guide & FAQ: <https://underoatz-netizen.github.io/software/oz-image-viewer/guide/>
 - Source repository: <https://github.com/underoatz-netizen/oz-image-viewer>
-- Release notes, provenance & reproducibility proof: see [RELEASE_NOTES.md](RELEASE_NOTES.md) ([ไทย](RELEASE_NOTES.th.md)), [docs/releases/v0.1.2/RELEASE_NOTES.md](docs/releases/v0.1.2/RELEASE_NOTES.md), [`docs/releases/v0.1.2/BUILD-PROVENANCE.json`](docs/releases/v0.1.2/BUILD-PROVENANCE.json), and [`docs/releases/v0.1.2/REPRODUCIBLE-BUILD-PROOF.json`](docs/releases/v0.1.2/REPRODUCIBLE-BUILD-PROOF.json). Historical OZ Image Viewer 0.1.0 ([`docs/releases/v0.1.0/BUILD-PROVENANCE.json`](docs/releases/v0.1.0/BUILD-PROVENANCE.json)) and PikaView 0.1.1 ([docs/releases/v0.1.1/RELEASE_NOTES.md](docs/releases/v0.1.1/RELEASE_NOTES.md), [`docs/releases/v0.1.1/BUILD-PROVENANCE.json`](docs/releases/v0.1.1/BUILD-PROVENANCE.json)) release assets, git tags, and provenance records remain unchanged and are not re-versioned.
+- Release notes, provenance & reproducibility proof: see [RELEASE_NOTES.md](RELEASE_NOTES.md) ([ไทย](RELEASE_NOTES.th.md)). Historical release assets, git tags, and provenance records for OZ Image Viewer 0.1.0 ([`docs/releases/v0.1.0/BUILD-PROVENANCE.json`](docs/releases/v0.1.0/BUILD-PROVENANCE.json)), PikaView 0.1.1 ([docs/releases/v0.1.1/RELEASE_NOTES.md](docs/releases/v0.1.1/RELEASE_NOTES.md), [`docs/releases/v0.1.1/BUILD-PROVENANCE.json`](docs/releases/v0.1.1/BUILD-PROVENANCE.json)), and PikaView 0.1.2 ([docs/releases/v0.1.2/RELEASE_NOTES.md](docs/releases/v0.1.2/RELEASE_NOTES.md), [`docs/releases/v0.1.2/BUILD-PROVENANCE.json`](docs/releases/v0.1.2/BUILD-PROVENANCE.json), [`docs/releases/v0.1.2/REPRODUCIBLE-BUILD-PROOF.json`](docs/releases/v0.1.2/REPRODUCIBLE-BUILD-PROOF.json)) remain unchanged and are not re-versioned.
 
 ## Platform
 
@@ -58,9 +58,10 @@ WebP, AVIF and HEIC/HEIF support depend on the optional codecs being compiled in
   opened via the button or `F10`/`Alt`, crisp crop strip icons, preserved
   keyboard shortcuts, and automatic canvas focus restore).
 - Interactive single-image printing (command bar **Print**, `More -> Print...`,
-  or `Ctrl+P`) produces fit-to-page output of the committed document without
-  modifying the file (see [RELEASE_NOTES.md](RELEASE_NOTES.md) for observed
-  verification scope and evidence limits).
+  or `Ctrl+P`) opens the in-app **PikaPrint** dialog with a live first-sheet
+  layout preview and full print options (printer and properties, pages, paper,
+  Fit/Actual Size, orientation, copies, pages per sheet, color, sides, quality
+  and page order); it prints the committed document without modifying the file.
 
 **Editing (non-destructive)**
 
@@ -92,7 +93,7 @@ WebP, AVIF and HEIC/HEIF support depend on the optional codecs being compiled in
 | `Ctrl`+`Shift`+`H` / `Ctrl`+`Shift`+`V` | Flip horizontally / vertically |
 | `Ctrl`+`Z` / `Ctrl`+`Y` | Undo / redo |
 | `Ctrl`+`Alt`+`R` | Open the Resize dialog |
-| `Ctrl`+`P` | Print the current image (fit-to-page output of the committed document; see [RELEASE_NOTES.md](RELEASE_NOTES.md)) |
+| `Ctrl`+`P` | Print the current image (opens the PikaPrint dialog) |
 | `Ctrl`+`S` / `Ctrl`+`Shift`+`S` | Save / Save As |
 
 ## Prerequisites

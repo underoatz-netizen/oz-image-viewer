@@ -12,9 +12,44 @@
 // (src/viewer/), pointing at the shared asset under assets/icons/.
 
 #include <winres.h>
+#include <winver.h>
 #include "ozviewer_resources.h"
 
 IDI_OZVIEWER_APPICON ICON "../../assets/icons/ozviewer.ico"
+
+// Win32 version information. The four-part binary version is 0.2.0.0: the
+// package version is 0.2.0 and the fourth part (build revision) is 0, which is
+// also what an MSIX Identity/@Version requires. Keep FILEVERSION and
+// PRODUCTVERSION in sync with the string values below and with the package
+// version in packaging/portable-package.json.
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    0,2,0,0
+ PRODUCTVERSION 0,2,0,0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "OZ Lab"
+            VALUE "FileDescription",  "PikaView (OZ Image Viewer)"
+            VALUE "FileVersion",      "0.2.0.0"
+            VALUE "InternalName",     "ozviewer"
+            VALUE "LegalCopyright",   "Copyright (C) OZ Lab"
+            VALUE "OriginalFilename", "ozviewer.exe"
+            VALUE "ProductName",      "PikaView"
+            VALUE "ProductVersion",   "0.2.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
 
 // Stage 10.3 English-only localization-readiness STRINGTABLE. The wording
 // below is the authoritative English presentation text and must match the
@@ -285,7 +320,7 @@ BEGIN
     IDS_PRINT_ERR_SPOOL         "The printer did not accept the page. Check the printer queue; the document is unchanged."
     IDS_PRINT_TITLE             "Print"
     IDS_PRINT_UNCHANGED         "The document is unchanged."
-    IDS_PRINT_ERR_DIALOG_FAILED "The system print dialog could not be initialized. Nothing was printed."
+    IDS_PRINT_ERR_DIALOG_FAILED "The print dialog could not be opened. Nothing was printed."
 
     IDS_DELETE_TITLE                "Delete"
     IDS_DELETE_HEAD_GENERIC         "Unable to move the file to the Recycle Bin."
@@ -355,4 +390,50 @@ BEGIN
     IDS_OPEN_IMAGE_ERR_HEAD     "Unable to open image."
     IDS_OPEN_IMAGE_ERR_BODY     "Unsupported or corrupted image format."
     IDS_DISPLAY_IMAGE_ERR_HEAD  "Unable to display image."
+
+    IDS_PRINT_DIALOG_TITLE      "PikaPrint"
+    IDS_PRINT_GRP_PRINTER       "Printer"
+    IDS_PRINT_LBL_PRINTER       "&Printer:"
+    IDS_PRINT_DEFAULT_SUFFIX    " (Default)"
+    IDS_PRINT_BTN_PROPERTIES    "P&roperties..."
+    IDS_PRINT_GRP_PAGES         "Pa&ges"
+    IDS_PRINT_PAGES_ALL         "&All"
+    IDS_PRINT_PAGES_CURRENT     "Curre&nt (1)"
+    IDS_PRINT_PAGES_CUSTOM      "C&ustom"
+    IDS_PRINT_GRP_PAPER         "Pap&er"
+    IDS_PRINT_PAPER_DEFAULT     "Default Printer Paper"
+    IDS_PRINT_GRP_SCALE         "&Scale"
+    IDS_PRINT_SCALE_FIT         "&Fit"
+    IDS_PRINT_SCALE_ACTUAL      "Actual Si&ze"
+    IDS_PRINT_GRP_ORIENTATION   "&Orientation"
+    IDS_PRINT_ORIENT_AUTO       "Auto"
+    IDS_PRINT_ORIENT_PORTRAIT   "Portrait"
+    IDS_PRINT_ORIENT_LANDSCAPE  "Landscape"
+    IDS_PRINT_LBL_COPIES        "&Copies:"
+    IDS_PRINT_GRP_OUTPUT        "Ou&tput"
+    IDS_PRINT_LBL_COLOR         "Co&lor:"
+    IDS_PRINT_COLOR_DEFAULT     "Printer default"
+    IDS_PRINT_COLOR_COLOR       "Color"
+    IDS_PRINT_COLOR_MONO        "Black & white"
+    IDS_PRINT_LBL_QUALITY       "&Quality:"
+    IDS_PRINT_GRP_PREVIEW       "Pre&view"
+    IDS_PRINT_BTN_PRINT         "Print"
+    IDS_PRINT_BTN_CANCEL        "Cancel"
+    IDS_PRINT_ERR_NO_PRINTERS   "No printers found."
+    IDS_PRINT_ERR_INVALID_RANGE "Invalid page range specified. Enter 1 to print the current image."
+    IDS_PRINT_WARN_CROP         "Actual Size exceeds the printable area. The image will be cropped."
+    IDS_PRINT_STATUS_READY      "Ready to print..."
+    IDS_PRINT_STATUS_PREPARING_PREVIEW "Preparing preview..."
+    IDS_PRINT_STATUS_SPOOLING   "Spooling pages to printer..."
+    IDS_PRINT_STATUS_PRINTING_FMT "Printing sheet %d of %d..."
+    IDS_PRINT_STATUS_CANCELING  "Canceling print job..."
+    IDS_PRINT_STATUS_SUCCESS    "The image was sent to the printer."
+    IDS_PRINT_STATUS_CANCELED   "The print job was canceled."
+    IDS_PRINT_CROP_CONFIRM_TITLE "Print"
+    IDS_PRINT_CROP_CONFIRM_TEXT "The image at Actual Size exceeds the printable area and will be cropped.\n\nPrint anyway?"
+    IDS_PRINT_ERR_PREVIEW       "The preview image could not be prepared."
+    IDS_PRINT_PREVIEW_PAGE      "Page 1"
+    IDS_PRINT_PREVIEW_CROPPED   " (Cropped)"
+    IDS_PRINT_STATUS_PRINTING_FALLBACK "Printing..."
+    IDS_PRINT_ERR_INVALID_DEVMODE "The printer settings could not be prepared. Nothing was printed."
 END

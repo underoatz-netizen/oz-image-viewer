@@ -133,27 +133,64 @@ target_include_directories(ozviewer_print_job_tests PRIVATE
 target_compile_features(ozviewer_print_job_tests PRIVATE cxx_std_23)
 add_test(NAME ozviewer_print_job_tests COMMAND ozviewer_print_job_tests)
 
-# Stage 9.8 print controller lifecycle & DC release ordering tests (dependency-free;
-# builds in all presets including no-vcpkg and Editing-OFF).
-add_executable(ozviewer_print_controller_tests
-               print_controller_tests.cpp
-               ${CMAKE_SOURCE_DIR}/src/viewer/print_controller.cpp
+# Phase 1 print layout pure tests (no Win32, no printer): placement/crop/
+# orientation/N-up cells/copies/collation/page ranges/quality+DEVMODE mapping/
+# preview cache/natural size with 96 DPI fallback.
+add_executable(ozviewer_print_layout_tests print_layout_tests.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/print_layout.cpp)
+target_include_directories(ozviewer_print_layout_tests PRIVATE
+                           ${CMAKE_SOURCE_DIR}/src/viewer)
+target_compile_features(ozviewer_print_layout_tests PRIVATE cxx_std_23)
+add_test(NAME ozviewer_print_layout_tests COMMAND ozviewer_print_layout_tests)
+
+# Phase 1 preview thumbnail/rotation pure tests (white-matted BGR24 area-
+# average downscale, no upscale, quarter rotation, budget/invalid errors).
+add_executable(ozviewer_print_preview_tests print_preview_tests.cpp)
+target_include_directories(ozviewer_print_preview_tests PRIVATE
+                           ${CMAKE_SOURCE_DIR}/src/viewer)
+target_compile_features(ozviewer_print_preview_tests PRIVATE cxx_std_23)
+add_test(NAME ozviewer_print_preview_tests COMMAND ozviewer_print_preview_tests)
+
+# Phase 1 print worker seam tests (recording fake GDI seam: success, copies/
+# N-up, Actual Size crop, rotation, cancel/AbortDoc, every failure cleanup,
+# DC release; no live printer).
+add_executable(ozviewer_print_worker_tests
+               print_worker_tests.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/print_worker.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/print_layout.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/print_common.cpp
                ${CMAKE_SOURCE_DIR}/src/viewer/source_identity.cpp
                ${CMAKE_SOURCE_DIR}/src/viewer/viewer_strings.cpp)
-target_link_libraries(ozviewer_print_controller_tests PRIVATE ozviewer_core)
-target_include_directories(ozviewer_print_controller_tests PRIVATE
+target_link_libraries(ozviewer_print_worker_tests PRIVATE ozviewer_core winspool)
+target_include_directories(ozviewer_print_worker_tests PRIVATE
                            ${CMAKE_SOURCE_DIR}/src/viewer
                            ${CMAKE_SOURCE_DIR}/src/viewer_core/include)
-target_compile_features(ozviewer_print_controller_tests PRIVATE cxx_std_23)
-add_test(NAME ozviewer_print_controller_tests COMMAND ozviewer_print_controller_tests)
-set_tests_properties(ozviewer_print_controller_tests PROPERTIES TIMEOUT 30)
+target_compile_features(ozviewer_print_worker_tests PRIVATE cxx_std_23)
+add_test(NAME ozviewer_print_worker_tests COMMAND ozviewer_print_worker_tests)
+set_tests_properties(ozviewer_print_worker_tests PROPERTIES TIMEOUT 30)
+
+# Phase 1 embedded image DPI extraction tests (JPEG JFIF/EXIF, PNG pHYs,
+# WebP EXIF, EXIF TIFF rationals, 96 DPI fallback/clamp, registry plumbing).
+add_executable(ozviewer_image_dpi_tests image_dpi_tests.cpp)
+target_link_libraries(ozviewer_image_dpi_tests PRIVATE ozviewer_core)
+target_include_directories(ozviewer_image_dpi_tests PRIVATE
+                           ${CMAKE_SOURCE_DIR}/src/viewer_core
+                           ${CMAKE_SOURCE_DIR}/src/viewer_core/include)
+target_compile_features(ozviewer_image_dpi_tests PRIVATE cxx_std_23)
+add_test(NAME ozviewer_image_dpi_tests COMMAND ozviewer_image_dpi_tests)
 
 # Stage 9.8 print dialog STA lifecycle, handle cleanup & reentrancy guard tests
 add_executable(ozviewer_print_dialog_tests
                print_dialog_tests.cpp
                ${CMAKE_SOURCE_DIR}/src/viewer/print_dialog.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/print_layout.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/print_common.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/print_worker.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/source_identity.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/viewer_strings.cpp
+               ${CMAKE_SOURCE_DIR}/src/viewer/ui_theme.cpp
                ${CMAKE_SOURCE_DIR}/src/viewer/ui_command_state.cpp)
-target_link_libraries(ozviewer_print_dialog_tests PRIVATE ozviewer_core)
+target_link_libraries(ozviewer_print_dialog_tests PRIVATE ozviewer_core winspool comctl32)
 target_include_directories(ozviewer_print_dialog_tests PRIVATE
                            ${CMAKE_SOURCE_DIR}/src/viewer
                            ${CMAKE_SOURCE_DIR}/src/viewer_core/include)

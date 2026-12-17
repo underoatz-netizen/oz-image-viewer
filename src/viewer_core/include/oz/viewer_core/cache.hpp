@@ -128,6 +128,9 @@ struct decoded_image_data {
     std::int32_t src_width = 0;
     std::int32_t src_height = 0;
     codec_id codec = codec_id::jpeg;
+    // Embedded image DPI (Print Actual Size uses this; fallback 96 DPI).
+    double dpi_x = 96.0;
+    double dpi_y = 96.0;
     std::uint64_t source_file_size = 0;
     std::uint64_t source_last_write_time = 0;
 

@@ -81,6 +81,8 @@ void edit_controller::worker_loop() {
                     buf->dimensions = {reg.image.width, reg.image.height};
                     buf->stride = reg.image.stride;
                     buf->pixels = std::move(reg.image.pixels);
+                    buf->dpi_x = reg.image.dpi_x;
+                    buf->dpi_y = reg.image.dpi_y;
 
                     if (req.expected_dimensions.is_valid() &&
                         buf->dimensions != req.expected_dimensions) {

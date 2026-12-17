@@ -42,7 +42,7 @@ using namespace oz::runner;
 namespace json = oz::json;
 
 #ifndef OZBENCH_PROJECT_VERSION
-#define OZBENCH_PROJECT_VERSION "0.1.2"
+#define OZBENCH_PROJECT_VERSION "0.2.0"
 #endif
 
 namespace {

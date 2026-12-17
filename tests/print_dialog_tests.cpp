@@ -1,17 +1,16 @@
-// tests/print_dialog_tests.cpp - unit and regression tests for show_print_dialog helper:
-// COM STA initialization lifecycle, PrintDlgExW result ownership, handle cleanup,
-// and attempt-level reentrancy guards.
+// tests/print_dialog_tests.cpp - dependency-free unit tests for the custom
+// Print dialog contract pieces that are testable without a window or printer:
+// the RAII print attempt guard (reentrancy/busy state), the request defaults,
+// the outcome classification values, and the file_print command-state gating
+// while print_busy is set.
 
+#include "print_common.hpp"
 #include "print_dialog.hpp"
 #include "ui_command_state.hpp"
 
-#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <functional>
-#include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -29,529 +28,416 @@ int g_failures = 0;
 
 using namespace oz::viewer;
 
-enum class mock_stage {
-    init,
-    dialog,
-    cleanup,
-    uninit,
-    done
-};
-
-struct mock_dialog_state {
-    HRESULT co_init_ret = S_OK;
-    int co_init_count = 0;
-    int co_uninit_count = 0;
-    int print_dlg_ex_count = 0;
-    int global_free_count = 0;
-    int delete_dc_count = 0;
-
-    HRESULT print_dlg_hr = S_OK;
-    DWORD print_dlg_action = PD_RESULT_PRINT;
-    HDC print_dlg_hdc = reinterpret_cast<HDC>(0x5000);
-    HGLOBAL print_dlg_devmode = reinterpret_cast<HGLOBAL>(0x6000);
-    HGLOBAL print_dlg_devnames = reinterpret_cast<HGLOBAL>(0x7000);
-
-    mock_stage current_stage = mock_stage::init;
-    std::function<void(mock_stage)> on_stage_hook;
-
-    std::vector<HGLOBAL> freed_globals;
-    std::vector<HDC> deleted_dcs;
-    std::vector<std::string> event_order;
-
-    void reset() {
-        co_init_ret = S_OK;
-        co_init_count = 0;
-        co_uninit_count = 0;
-        print_dlg_ex_count = 0;
-        global_free_count = 0;
-        delete_dc_count = 0;
-        print_dlg_hr = S_OK;
-        print_dlg_action = PD_RESULT_PRINT;
-        print_dlg_hdc = reinterpret_cast<HDC>(0x5000);
-        print_dlg_devmode = reinterpret_cast<HGLOBAL>(0x6000);
-        print_dlg_devnames = reinterpret_cast<HGLOBAL>(0x7000);
-        current_stage = mock_stage::init;
-        on_stage_hook = nullptr;
-        freed_globals.clear();
-        deleted_dcs.clear();
-        event_order.clear();
-    }
-};
-
-static mock_dialog_state g_mock;
-
-HRESULT mock_co_init(void*, DWORD) noexcept {
-    g_mock.co_init_count++;
-    g_mock.event_order.push_back("co_init");
-    g_mock.current_stage = mock_stage::init;
-    if (g_mock.on_stage_hook) {
-        g_mock.on_stage_hook(mock_stage::init);
-    }
-    return g_mock.co_init_ret;
-}
-
-void mock_co_uninit() noexcept {
-    g_mock.co_uninit_count++;
-    g_mock.event_order.push_back("co_uninit");
-    g_mock.current_stage = mock_stage::uninit;
-    if (g_mock.on_stage_hook) {
-        g_mock.on_stage_hook(mock_stage::uninit);
-    }
-}
-
-HRESULT mock_print_dlg_ex(LPPRINTDLGEXW lppd) noexcept {
-    g_mock.print_dlg_ex_count++;
-    g_mock.event_order.push_back("print_dlg_ex");
-    g_mock.current_stage = mock_stage::dialog;
-    if (g_mock.on_stage_hook) {
-        g_mock.on_stage_hook(mock_stage::dialog);
-    }
-    if (lppd) {
-        lppd->dwResultAction = g_mock.print_dlg_action;
-        lppd->hDC = g_mock.print_dlg_hdc;
-        lppd->hDevMode = g_mock.print_dlg_devmode;
-        lppd->hDevNames = g_mock.print_dlg_devnames;
-    }
-    return g_mock.print_dlg_hr;
-}
-
-HGLOBAL mock_global_free(HGLOBAL h) noexcept {
-    if (h) {
-        g_mock.global_free_count++;
-        g_mock.freed_globals.push_back(h);
-        g_mock.event_order.push_back("global_free");
-    }
-    g_mock.current_stage = mock_stage::cleanup;
-    if (g_mock.on_stage_hook) {
-        g_mock.on_stage_hook(mock_stage::cleanup);
-    }
-    return nullptr;
-}
-
-BOOL mock_delete_dc(HDC hdc) noexcept {
-    if (hdc) {
-        g_mock.delete_dc_count++;
-        g_mock.deleted_dcs.push_back(hdc);
-        g_mock.event_order.push_back("delete_dc");
-    }
-    g_mock.current_stage = mock_stage::cleanup;
-    if (g_mock.on_stage_hook) {
-        g_mock.on_stage_hook(mock_stage::cleanup);
-    }
-    return TRUE;
-}
-
-HRESULT mock_co_get_apartment(APTTYPE* pType, APTTYPEQUALIFIER* pQual) noexcept {
-    if (pType) *pType = APTTYPE_MAINSTA;
-    if (pQual) *pQual = APTTYPEQUALIFIER_NONE;
-    return S_OK;
-}
-
-print_dialog_api_seam make_mock_seam() {
-    print_dialog_api_seam seam;
-    seam.co_init = mock_co_init;
-    seam.co_uninit = mock_co_uninit;
-    seam.print_dlg_ex = mock_print_dlg_ex;
-    seam.global_free = mock_global_free;
-    seam.delete_dc = mock_delete_dc;
-    seam.co_get_apartment = mock_co_get_apartment;
-    return seam;
-}
-
-// Minimal mock state type mirroring app_state for testing basic_print_attempt_guard
+// Minimal mock state type mirroring app_state for basic_print_attempt_guard.
 struct mock_app_state {
     bool print_dialog_in_progress = false;
-    bool pending_print_installed = false;
     int refresh_count = 0;
-
-    [[nodiscard]] bool is_print_active() const noexcept {
-        return print_dialog_in_progress || pending_print_installed;
-    }
+    bool last_refreshed_flag = false;
 };
 
-// Test 1: S_OK and S_FALSE both balance CoUninitialize exactly once.
-// Tests drop unconsumed result and verifies custom deleter invokes without OS DeleteDC.
-void test_com_init_balance_and_unconsumed_destructor() {
-    auto seam = make_mock_seam();
-
-    // S_OK case: unconsumed result drops and destructor frees hdc via deleter seam
+void test_basic_print_attempt_guard() {
+    // Normal scope: sets busy on construction, refreshes once, clears and
+    // refreshes again on destruction.
     {
-        g_mock.reset();
-        g_mock.co_init_ret = S_OK;
+        mock_app_state state;
+        CHECK(!state.print_dialog_in_progress);
         {
-            auto res = show_print_dialog(nullptr, &seam);
-            CHECK(res.outcome == print_dialog_outcome::success_print);
-            CHECK(g_mock.co_init_count == 1);
-            CHECK(g_mock.co_uninit_count == 1);
-            CHECK(g_mock.print_dlg_ex_count == 1);
-            CHECK(res.hdc == reinterpret_cast<HDC>(0x5000));
-            CHECK(g_mock.delete_dc_count == 0); // Not deleted while res is alive
+            basic_print_attempt_guard guard(state, [](mock_app_state& s) {
+                s.refresh_count++;
+                s.last_refreshed_flag = s.print_dialog_in_progress;
+            });
+            CHECK(guard.is_active());
+            CHECK(state.print_dialog_in_progress);
+            CHECK(state.refresh_count == 1);
+            CHECK(state.last_refreshed_flag);
         }
-        // Exiting scope drops res: destructor MUST invoke mock_delete_dc exact-once
-        CHECK(g_mock.delete_dc_count == 1);
-        CHECK(!g_mock.deleted_dcs.empty());
-        CHECK(g_mock.deleted_dcs[0] == reinterpret_cast<HDC>(0x5000));
+        CHECK(!state.print_dialog_in_progress);
+        CHECK(state.refresh_count == 2);
+        CHECK(!state.last_refreshed_flag);
     }
 
-    // S_FALSE case: tests move-construction and move-assignment preserving deleter
+    // disengage_and_preserve: clears the flag immediately without calling the
+    // refresh callback, marks the guard inactive, and the destructor is a
+    // no-op (no duplicate refresh).
     {
-        g_mock.reset();
-        g_mock.co_init_ret = S_FALSE;
+        mock_app_state state;
         {
-            auto res1 = show_print_dialog(nullptr, &seam);
-            CHECK(res1.outcome == print_dialog_outcome::success_print);
-            CHECK(g_mock.co_uninit_count == 1);
-            print_dialog_result res2 = std::move(res1);
-            CHECK(res1.hdc == nullptr);
-            CHECK(res2.hdc == reinterpret_cast<HDC>(0x5000));
-
-            print_dialog_result res3;
-            res3 = std::move(res2);
-            CHECK(res2.hdc == nullptr);
-            CHECK(res3.hdc == reinterpret_cast<HDC>(0x5000));
-            CHECK(g_mock.delete_dc_count == 0);
+            basic_print_attempt_guard guard(state, [](mock_app_state& s) {
+                s.refresh_count++;
+                s.last_refreshed_flag = s.print_dialog_in_progress;
+            });
+            CHECK(guard.is_active());
+            CHECK(state.print_dialog_in_progress);
+            guard.disengage_and_preserve();
+            CHECK(!guard.is_active());
+            CHECK(!state.print_dialog_in_progress);
+            CHECK(state.refresh_count == 1);
         }
-        CHECK(g_mock.delete_dc_count == 1);
+        CHECK(state.refresh_count == 1);
+        CHECK(!state.print_dialog_in_progress);
     }
 }
 
-// Test 2: RPC_E_CHANGED_MODE or failure: NO Dialog, NO Uninit, returns com_init_failed
-void test_com_init_failure_no_dialog_no_uninit() {
-    auto seam = make_mock_seam();
-    g_mock.reset();
-    g_mock.co_init_ret = RPC_E_CHANGED_MODE;
+void test_print_dialog_request_defaults() {
+    const print_dialog_request req;
+    CHECK(req.preview == nullptr);
+    CHECK(req.image_width_px == 0);
+    CHECK(req.image_height_px == 0);
+    CHECK(req.dpi_x == 96.0);
+    CHECK(req.dpi_y == 96.0);
 
-    auto res = show_print_dialog(nullptr, &seam);
-    CHECK(res.outcome == print_dialog_outcome::com_init_failed);
-    CHECK(res.hr == RPC_E_CHANGED_MODE);
-    CHECK(g_mock.co_init_count == 1);
-    CHECK(g_mock.co_uninit_count == 0);      // NEVER uninitialize on failure!
-    CHECK(g_mock.print_dlg_ex_count == 0);   // NEVER enter dialog on COM failure!
-    CHECK(res.hdc == nullptr);
+    CHECK(req.source.document_instance_id == 0);
+    CHECK(req.source.diagnostic_revision == 0);
+    CHECK(req.source.document_generation == 0);
+    CHECK(req.source.existing_source == nullptr);
+    CHECK(!req.source.needs_source_acquisition);
+    CHECK(req.source.source_path.empty());
+    CHECK(req.source.expected_file_size == 0);
+    CHECK(req.source.expected_last_write_time == 0);
+    CHECK(req.source.commands.empty());
+    CHECK(req.source.memory_budget == 0);
 }
 
-// Test 3: Cancellation, Apply, and Dialog failure all clean DevMode, DevNames, HDC, and balance uninit
-void test_cancel_apply_failure_cleanup_and_order() {
-    auto seam = make_mock_seam();
+void test_print_dialog_outcome_values() {
+    const print_dialog_result res;
+    CHECK(res.outcome == print_dialog_outcome::cancelled);
+    CHECK(res.detail == nullptr);
 
-    // Cancel: verify resource cleanup order precedes co_uninit
-    {
-        g_mock.reset();
-        g_mock.print_dlg_action = PD_RESULT_CANCEL;
-        auto res = show_print_dialog(nullptr, &seam);
-        CHECK(res.outcome == print_dialog_outcome::cancelled);
-        CHECK(res.hdc == nullptr);
-        CHECK(g_mock.global_free_count == 2); // DevMode + DevNames
-        CHECK(g_mock.delete_dc_count == 1);   // HDC freed
-        CHECK(g_mock.co_uninit_count == 1);
+    CHECK(print_dialog_outcome::success_print != print_dialog_outcome::cancelled);
+    CHECK(print_dialog_outcome::success_print != print_dialog_outcome::dialog_failed);
+    CHECK(print_dialog_outcome::cancelled != print_dialog_outcome::dialog_failed);
 
-        // Verification of exact order: cleanup must happen BEFORE co_uninit
-        bool found_cleanup = false;
-        bool uninit_after_cleanup = false;
-        for (const auto& ev : g_mock.event_order) {
-            if (ev == "global_free" || ev == "delete_dc") {
-                found_cleanup = true;
-            }
-            if (found_cleanup && ev == "co_uninit") {
-                uninit_after_cleanup = true;
-            }
-        }
-        CHECK(found_cleanup);
-        CHECK(uninit_after_cleanup);
-    }
-
-    // Apply only
-    {
-        g_mock.reset();
-        g_mock.print_dlg_action = PD_RESULT_APPLY;
-        auto res = show_print_dialog(nullptr, &seam);
-        CHECK(res.outcome == print_dialog_outcome::apply_only);
-        CHECK(res.hdc == nullptr);
-        CHECK(g_mock.global_free_count == 2);
-        CHECK(g_mock.delete_dc_count == 1);
-        CHECK(g_mock.co_uninit_count == 1);
-    }
-
-    // HRESULT Dialog failure
-    {
-        g_mock.reset();
-        g_mock.print_dlg_hr = E_FAIL;
-        auto res = show_print_dialog(nullptr, &seam);
-        CHECK(res.outcome == print_dialog_outcome::dialog_failed);
-        CHECK(res.hdc == nullptr);
-        CHECK(g_mock.global_free_count == 2);
-        CHECK(g_mock.delete_dc_count == 1);
-        CHECK(g_mock.co_uninit_count == 1);
-    }
-
-    // PD_RESULT_PRINT with null DC treated as explicit dialog_failed
-    {
-        g_mock.reset();
-        g_mock.print_dlg_action = PD_RESULT_PRINT;
-        g_mock.print_dlg_hdc = nullptr;
-        auto res = show_print_dialog(nullptr, &seam);
-        CHECK(res.outcome == print_dialog_outcome::dialog_failed);
-        CHECK(res.hdc == nullptr);
-        CHECK(g_mock.co_uninit_count == 1);
-    }
+    print_dialog_result failed;
+    failed.outcome = print_dialog_outcome::dialog_failed;
+    failed.detail = "dialog could not be presented";
+    CHECK(failed.outcome == print_dialog_outcome::dialog_failed);
+    CHECK(failed.detail != nullptr);
 }
 
-// Test 4: Real basic_print_attempt_guard reentrancy across all stages
-void test_reentrancy_with_actual_guard() {
-    auto seam = make_mock_seam();
-    g_mock.reset();
+void test_file_print_command_state_gating() {
+    ui_command_context ctx{};
+    ctx.have_image = true;
+    ctx.has_document = true;
+    ctx.has_source = true;
+    ctx.has_file_path = true;
 
-    mock_app_state state;
-    CHECK(!state.is_print_active());
-
-    int stages_hooked = 0;
-
-    auto try_second_start_print = [&](const mock_app_state& s) -> bool {
-        // Mirrors main.cpp:
-        if (s.is_print_active()) {
-            return false; // Rejected
-        }
-        ui_command_context ctx{};
-        ctx.have_image = true;
-        ctx.has_document = true;
-        ctx.has_source = true;
-        ctx.has_file_path = true;
-        ctx.print_busy = s.is_print_active();
+    {
         const auto st = derive_command_state(ui_command_id::file_print, ctx);
-        return st.enabled;
-    };
+        CHECK(st.enabled);
+        CHECK(st.visible);
+    }
 
-    g_mock.on_stage_hook = [&](mock_stage /*stage*/) {
-        stages_hooked++;
-        // 1. Guard has state.print_dialog_in_progress active during this stage:
-        CHECK(state.print_dialog_in_progress);
-        CHECK(state.is_print_active());
-
-        // 2. ui_command_context command state is disabled:
-        ui_command_context ctx{};
-        ctx.have_image = true;
-        ctx.has_document = true;
-        ctx.has_source = true;
-        ctx.has_file_path = true;
-        ctx.print_busy = state.is_print_active();
+    // While the print dialog is in progress (print_busy), both the print
+    // command and its siblings are disabled.
+    ctx.print_busy = true;
+    {
         const auto st = derive_command_state(ui_command_id::file_print, ctx);
         CHECK(!st.enabled);
-
-        // 3. Second start_print attempt is rejected:
-        CHECK(!try_second_start_print(state));
-    };
-
-    // Execute with actual basic_print_attempt_guard
-    {
-        basic_print_attempt_guard guard(state, [](mock_app_state& s) {
-            s.refresh_count++;
-        });
-
-        CHECK(guard.is_active());
-        CHECK(state.print_dialog_in_progress);
-        CHECK(state.is_print_active());
-        CHECK(state.refresh_count == 1);
-
-        auto res = show_print_dialog(nullptr, &seam);
-        CHECK(res.outcome == print_dialog_outcome::success_print);
-        CHECK(stages_hooked >= 4); // init, dialog, cleanup, uninit
-
-        // Assert busy remains while caller prepares submission
-        CHECK(state.is_print_active());
-
-        // Simulate successful controller submission transition:
-        state.pending_print_installed = true;
-        guard.disengage_and_preserve();
-        CHECK(!guard.is_active());
-        CHECK(!state.print_dialog_in_progress);
-        // Busy state seamlessly preserved through pending_print_installed:
-        CHECK(state.is_print_active());
-        CHECK(!try_second_start_print(state));
-
-        HDC hdc_owned = res.release_hdc();
-        CHECK(hdc_owned != nullptr);
+        CHECK(st.visible);
     }
+    CHECK(!derive_command_state(ui_command_id::file_copy_image, ctx).enabled);
+    CHECK(!derive_command_state(ui_command_id::file_copy, ctx).enabled);
+    CHECK(!derive_command_state(ui_command_id::file_delete, ctx).enabled);
+    CHECK(!derive_command_state(ui_command_id::edit_rotate_right, ctx).enabled);
 
-    // Simulate completion consumed:
-    state.pending_print_installed = false;
-    CHECK(!state.is_print_active());
-    CHECK(try_second_start_print(state));
-
-    // Destructor path (early-return/error cleanup) clears the flag and refreshes.
-    mock_app_state early_state;
+    // Non-interactive (benchmark) mode hides the print command even when idle.
+    ctx.print_busy = false;
+    ctx.benchmark_mode = true;
     {
-        basic_print_attempt_guard early_guard(early_state, [](mock_app_state& s) {
-            s.refresh_count++;
-        });
-        CHECK(early_state.print_dialog_in_progress);
-        CHECK(early_state.is_print_active());
-    }
-    CHECK(!early_state.print_dialog_in_progress);
-    CHECK(!early_state.is_print_active());
-    CHECK(early_state.refresh_count == 2);
-}
-
-// Test 5: Sequential attempts (Cancel -> Cancel -> Success, InitFail -> Success, Fail -> Success)
-void test_sequential_lifecycle_and_recovery() {
-    auto seam = make_mock_seam();
-
-    // 1. Cancel -> Cancel -> Success
-    {
-        g_mock.reset();
-        g_mock.print_dlg_action = PD_RESULT_CANCEL;
-        auto res1 = show_print_dialog(nullptr, &seam);
-        CHECK(res1.outcome == print_dialog_outcome::cancelled);
-        CHECK(g_mock.co_uninit_count == 1);
-
-        g_mock.reset();
-        g_mock.print_dlg_action = PD_RESULT_CANCEL;
-        auto res2 = show_print_dialog(nullptr, &seam);
-        CHECK(res2.outcome == print_dialog_outcome::cancelled);
-        CHECK(g_mock.co_uninit_count == 1);
-
-        g_mock.reset();
-        g_mock.print_dlg_action = PD_RESULT_PRINT;
-        auto res3 = show_print_dialog(nullptr, &seam);
-        CHECK(res3.outcome == print_dialog_outcome::success_print);
-        CHECK(g_mock.co_uninit_count == 1);
-        HDC hdc_owned = res3.release_hdc();
-        CHECK(hdc_owned != nullptr);
-    }
-
-    // 2. Init failure (RPC_E_CHANGED_MODE) then recoverable retry (S_OK)
-    {
-        g_mock.reset();
-        g_mock.co_init_ret = RPC_E_CHANGED_MODE;
-        auto res1 = show_print_dialog(nullptr, &seam);
-        CHECK(res1.outcome == print_dialog_outcome::com_init_failed);
-        CHECK(g_mock.co_uninit_count == 0);
-
-        g_mock.reset();
-        g_mock.co_init_ret = S_OK;
-        auto res2 = show_print_dialog(nullptr, &seam);
-        CHECK(res2.outcome == print_dialog_outcome::success_print);
-        CHECK(g_mock.co_uninit_count == 1);
-        HDC hdc_owned = res2.release_hdc();
-        CHECK(hdc_owned != nullptr);
-    }
-
-    // 3. General failure (E_FAIL) then recoverable retry (S_OK)
-    {
-        g_mock.reset();
-        g_mock.print_dlg_hr = E_FAIL;
-        auto res1 = show_print_dialog(nullptr, &seam);
-        CHECK(res1.outcome == print_dialog_outcome::dialog_failed);
-        CHECK(g_mock.co_uninit_count == 1);
-
-        g_mock.reset();
-        g_mock.print_dlg_hr = S_OK;
-        g_mock.print_dlg_action = PD_RESULT_PRINT;
-        auto res2 = show_print_dialog(nullptr, &seam);
-        CHECK(res2.outcome == print_dialog_outcome::success_print);
-        CHECK(g_mock.co_uninit_count == 1);
-        HDC hdc_owned = res2.release_hdc();
-        CHECK(hdc_owned != nullptr);
+        const auto st = derive_command_state(ui_command_id::file_print, ctx);
+        CHECK(!st.enabled);
+        CHECK(!st.visible);
     }
 }
 
-// Test 6: Lock-free diagnostic buffer concurrent producer/copier, quiescent reset, and capacity bounds
-void test_diagnostic_buffer_concurrency_and_bounds() {
-    quiescent_reset_print_dialog_trace_buffer();
+void test_devmode_buffer_validation() {
+    // Null / short buffers are rejected.
+    CHECK(!is_valid_devmode_buffer(nullptr, sizeof(DEVMODEW)));
+    CHECK(!is_valid_devmode_buffer(nullptr, 0));
+    const std::vector<std::uint8_t> short_buf(sizeof(DEVMODEW) - 1, 0);
+    CHECK(!is_valid_devmode_buffer(short_buf.data(), short_buf.size()));
 
-    print_dialog_trace_record recs[10];
-    const size_t initial_copied = copy_print_dialog_trace_buffer(recs, 10);
-#if defined(OZVIEWER_PRINT_DIAGNOSTICS)
-    CHECK(initial_copied == 0);
-
-    auto seam = make_mock_seam();
-    g_mock.reset();
-
-    // Concurrently trigger show_print_dialog attempts while a copier thread continuously reads
-    std::atomic<bool> stop_copier{false};
-    std::atomic<size_t> max_seen_valid{0};
-    std::atomic<bool> copier_started{false};
-    std::atomic<bool> invalid_stage_seen{false};
-
-    std::thread copier([&] {
-        copier_started.store(true, std::memory_order_release);
-        print_dialog_trace_record local_buf[kMaxDiagTraceRecords];
-        while (!stop_copier.load(std::memory_order_relaxed)) {
-            size_t n = copy_print_dialog_trace_buffer(local_buf, kMaxDiagTraceRecords);
-            if (n > 0) {
-                // Verify every copied record is structurally valid (stage <= 11)
-                for (size_t i = 0; i < n; ++i) {
-                    if (local_buf[i].stage > 11) {
-                        invalid_stage_seen.store(true, std::memory_order_relaxed);
-                    }
-                }
-                size_t prev = max_seen_valid.load(std::memory_order_relaxed);
-                while (n > prev && !max_seen_valid.compare_exchange_weak(prev, n, std::memory_order_relaxed)) {}
-            }
-            std::this_thread::yield();
-        }
-        // One final copy after stop signaled to capture published records
-        size_t n = copy_print_dialog_trace_buffer(local_buf, kMaxDiagTraceRecords);
-        if (n > 0) {
-            size_t prev = max_seen_valid.load(std::memory_order_relaxed);
-            while (n > prev && !max_seen_valid.compare_exchange_weak(prev, n, std::memory_order_relaxed)) {}
-        }
-    });
-
-    while (!copier_started.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
+    // dmSize = 0 is rejected even in a full-size buffer.
+    {
+        std::vector<std::uint8_t> buf(sizeof(DEVMODEW), 0);
+        auto* dm = reinterpret_cast<DEVMODEW*>(buf.data());
+        dm->dmSize = 0;
+        CHECK(!is_valid_devmode_buffer(buf.data(), buf.size()));
     }
 
-    // Run 3 dialog attempts
-    for (int i = 0; i < 3; ++i) {
-        g_mock.reset();
-        auto res = show_print_dialog(nullptr, &seam);
-        HDC hdc_owned = res.release_hdc();
-        CHECK(hdc_owned != nullptr);
+    // dmSize not covering dmFields is rejected.
+    {
+        std::vector<std::uint8_t> buf(sizeof(DEVMODEW), 0);
+        auto* dm = reinterpret_cast<DEVMODEW*>(buf.data());
+        dm->dmSize = static_cast<WORD>(offsetof(DEVMODEW, dmFields));
+        dm->dmDriverExtra = 0;
+        CHECK(!is_valid_devmode_buffer(buf.data(), buf.size()));
+        dm->dmSize = static_cast<WORD>(offsetof(DEVMODEW, dmFields) +
+                                       sizeof(DWORD));
+        CHECK(is_valid_devmode_buffer(buf.data(), buf.size()));
     }
 
-    stop_copier.store(true, std::memory_order_relaxed);
-    copier.join();
-
-    CHECK(!invalid_stage_seen.load(std::memory_order_relaxed));
-
-    print_dialog_trace_record final_buf[kMaxDiagTraceRecords];
-    size_t final_copied = copy_print_dialog_trace_buffer(final_buf, kMaxDiagTraceRecords);
-    // 3 attempts * 12 stages = 36 records published
-    CHECK(final_copied == 36);
-    CHECK(max_seen_valid.load() > 0);
-
-    // Verify apartment post-query is recorded
-    bool found_pre_query = false;
-    bool found_post_query = false;
-    for (size_t i = 0; i < final_copied; ++i) {
-        if (final_buf[i].stage == static_cast<uint32_t>(print_dialog_trace_stage::co_get_apartment_pre_query)) {
-            found_pre_query = true;
-        }
-        if (final_buf[i].stage == static_cast<uint32_t>(print_dialog_trace_stage::co_get_apartment_post_query)) {
-            found_post_query = true;
-        }
+    // dmSize larger than the buffer is rejected.
+    {
+        std::vector<std::uint8_t> buf(sizeof(DEVMODEW), 0);
+        auto* dm = reinterpret_cast<DEVMODEW*>(buf.data());
+        dm->dmSize = static_cast<WORD>(sizeof(DEVMODEW) + 4);
+        CHECK(!is_valid_devmode_buffer(buf.data(), buf.size()));
     }
-    CHECK(found_pre_query);
-    CHECK(found_post_query);
 
-    // Quiescent reset
-    quiescent_reset_print_dialog_trace_buffer();
-    size_t after_reset = copy_print_dialog_trace_buffer(final_buf, kMaxDiagTraceRecords);
-    CHECK(after_reset == 0);
-#else
-    CHECK(initial_copied == 0);
-#endif
+    // dmDriverExtra overflowing the buffer is rejected (overflow-safe).
+    {
+        std::vector<std::uint8_t> buf(sizeof(DEVMODEW), 0);
+        auto* dm = reinterpret_cast<DEVMODEW*>(buf.data());
+        dm->dmSize = static_cast<WORD>(sizeof(DEVMODEW));
+        dm->dmDriverExtra = 1;
+        CHECK(!is_valid_devmode_buffer(buf.data(), buf.size()));
+        dm->dmDriverExtra = 0xFFFF;
+        CHECK(!is_valid_devmode_buffer(buf.data(), buf.size()));
+        dm->dmDriverExtra = 0;
+        CHECK(is_valid_devmode_buffer(buf.data(), buf.size()));
+    }
+
+    // A normal DEVMODEW with matching driver-extra tail is valid.
+    {
+        std::vector<std::uint8_t> buf(sizeof(DEVMODEW) + 16, 0);
+        auto* dm = reinterpret_cast<DEVMODEW*>(buf.data());
+        dm->dmSize = static_cast<WORD>(sizeof(DEVMODEW));
+        dm->dmDriverExtra = 16;
+        CHECK(is_valid_devmode_buffer(buf.data(), buf.size()));
+    }
+
+    // is_valid_devmode checks the valid flag and the buffer contract.
+    {
+        print_devmode dm;
+        CHECK(!is_valid_devmode(dm));
+        dm.valid = true;
+        CHECK(!is_valid_devmode(dm));  // empty bytes
+        dm.bytes.assign(sizeof(DEVMODEW), 0);
+        CHECK(!is_valid_devmode(dm));  // dmSize still 0
+        auto* dmw = reinterpret_cast<DEVMODEW*>(dm.bytes.data());
+        dmw->dmSize = static_cast<WORD>(sizeof(DEVMODEW));
+        dmw->dmDriverExtra = 0;
+        CHECK(is_valid_devmode(dm));
+        dm.valid = false;
+        CHECK(!is_valid_devmode(dm));
+    }
 }
 
-} // namespace
+void test_derive_options_from_devmode_fields() {
+    const std::vector<printer_resolution> resolutions{
+        {150, 150}, {300, 300}, {600, 600}};
+
+    // Full representable field set maps back to the dialog option values.
+    {
+        devmode_option_fields f{};
+        f.has_paper_size = true;
+        f.paper_size = 9;  // DMPAPER_A4
+        f.has_orientation = true;
+        f.orientation = k_dm_orient_landscape;
+        f.has_color = true;
+        f.color = k_dm_color_monochrome;
+        f.has_duplex = true;
+        f.duplex = k_dm_duplex_long_edge;
+        f.has_print_quality = true;
+        f.print_quality = 600;
+        f.has_y_resolution = true;
+        f.y_resolution = 600;
+        const auto d = derive_options_from_devmode_fields(
+            f, resolutions, true, true, true);
+        CHECK(d.paper_size == 9);
+        CHECK(d.orientation == print_orientation::landscape);
+        CHECK(d.color == print_color_mode::monochrome);
+        CHECK(d.duplex == print_duplex_mode::long_edge);
+        CHECK(d.quality == print_quality_mode::detailed);
+    }
+
+    // Missing fields fall back to defaults.
+    {
+        const devmode_option_fields f{};
+        const auto d = derive_options_from_devmode_fields(
+            f, resolutions, true, true, true);
+        CHECK(d.paper_size == 0);
+        CHECK(d.orientation == print_orientation::automatic);
+        CHECK(d.color == print_color_mode::printer_default);
+        CHECK(d.duplex == print_duplex_mode::printer_default);
+        CHECK(d.quality == print_quality_mode::medium);
+    }
+
+    // Numeric quality maps to fast/medium/detailed by resolution list.
+    {
+        devmode_option_fields f{};
+        f.has_print_quality = true;
+        f.print_quality = 150;
+        CHECK(derive_options_from_devmode_fields(f, resolutions, false, false,
+                                                 false)
+                  .quality == print_quality_mode::fast);
+        f.print_quality = 300;
+        CHECK(derive_options_from_devmode_fields(f, resolutions, false, false,
+                                                 false)
+                  .quality == print_quality_mode::medium);
+        f.print_quality = 600;
+        CHECK(derive_options_from_devmode_fields(f, resolutions, false, false,
+                                                 false)
+                  .quality == print_quality_mode::detailed);
+
+        // Symbolic values under numeric-list printers map as well.
+        f.print_quality = k_dm_print_quality_draft;
+        CHECK(derive_options_from_devmode_fields(f, resolutions, false, false,
+                                                 false)
+                  .quality == print_quality_mode::fast);
+        f.print_quality = k_dm_print_quality_high;
+        CHECK(derive_options_from_devmode_fields(f, resolutions, false, false,
+                                                 false)
+                  .quality == print_quality_mode::detailed);
+    }
+
+    // Symbolic-only quality control (no numeric resolution list).
+    {
+        devmode_option_fields f{};
+        f.has_print_quality = true;
+        f.print_quality = k_dm_print_quality_draft;
+        CHECK(derive_options_from_devmode_fields(f, {}, false, false, true)
+                  .quality == print_quality_mode::fast);
+        f.print_quality = k_dm_print_quality_high;
+        CHECK(derive_options_from_devmode_fields(f, {}, false, false, true)
+                  .quality == print_quality_mode::detailed);
+        f.print_quality = k_dm_print_quality_medium;
+        CHECK(derive_options_from_devmode_fields(f, {}, false, false, true)
+                  .quality == print_quality_mode::medium);
+        // Disabled quality control keeps the default medium.
+        f.print_quality = k_dm_print_quality_high;
+        CHECK(derive_options_from_devmode_fields(f, {}, false, false, false)
+                  .quality == print_quality_mode::medium);
+    }
+
+    // Capability gating matches the forward option mapping.
+    {
+        devmode_option_fields f{};
+        f.has_color = true;
+        f.color = k_dm_color_color;
+        f.has_duplex = true;
+        f.duplex = k_dm_duplex_simplex;
+        f.has_orientation = true;
+        f.orientation = k_dm_orient_portrait;
+        const auto d = derive_options_from_devmode_fields(
+            f, resolutions, false, false, false);
+        CHECK(d.color == print_color_mode::printer_default);
+        CHECK(d.duplex == print_duplex_mode::printer_default);
+        CHECK(d.orientation == print_orientation::portrait);
+
+        f.color = k_dm_color_color;
+        f.duplex = k_dm_duplex_short_edge;
+        const auto d2 = derive_options_from_devmode_fields(
+            f, resolutions, true, true, false);
+        CHECK(d2.color == print_color_mode::color);
+        CHECK(d2.duplex == print_duplex_mode::long_edge);
+    }
+}
+
+void test_derived_quality_resolution() {
+    const std::vector<printer_resolution> resolutions{
+        {150, 150}, {300, 300}, {600, 600}};
+
+    // Exact numeric pair from dmPrintQuality + dmYResolution.
+    {
+        devmode_option_fields f{};
+        f.has_print_quality = true;
+        f.print_quality = 600;
+        f.has_y_resolution = true;
+        f.y_resolution = 600;
+        const auto d = derive_options_from_devmode_fields(
+            f, resolutions, false, false, true);
+        CHECK(d.has_quality_resolution);
+        CHECK((d.quality_resolution == printer_resolution{600, 600}));
+    }
+
+    // Non-matching numeric pair resolves to the nearest choice.
+    {
+        devmode_option_fields f{};
+        f.has_print_quality = true;
+        f.print_quality = 560;
+        f.has_y_resolution = true;
+        f.y_resolution = 550;
+        const auto d = derive_options_from_devmode_fields(
+            f, resolutions, false, false, true);
+        CHECK(d.has_quality_resolution);
+        CHECK((d.quality_resolution == printer_resolution{600, 600}));
+    }
+
+    // Fixed preset set {300, 600, 1200} dpi regardless of enumerated list.
+    {
+        const devmode_option_fields f{};
+        const auto d = derive_options_from_devmode_fields(
+            f, {}, false, false, true);
+        CHECK(d.has_quality_resolution);
+        CHECK((d.quality_resolution == printer_resolution{600, 600}));
+        devmode_option_fields numeric{};
+        numeric.has_print_quality = true;
+        numeric.print_quality = 1000;
+        numeric.has_y_resolution = true;
+        numeric.y_resolution = 1000;
+        // 1000 is nearest to 1200 (|200| vs |400|).
+        const auto d_numeric = derive_options_from_devmode_fields(
+            numeric, {}, false, false, true);
+        CHECK(d_numeric.has_quality_resolution);
+        CHECK((d_numeric.quality_resolution ==
+               printer_resolution{1200, 1200}));
+        numeric.print_quality = 2400;
+        numeric.y_resolution = 2400;
+        // 2400 is nearest to the max preset 1200.
+        const auto d_high_num = derive_options_from_devmode_fields(
+            numeric, resolutions, false, false, true);
+        CHECK(d_high_num.has_quality_resolution);
+        CHECK((d_high_num.quality_resolution ==
+               printer_resolution{1200, 1200}));
+    }
+
+    // Symbolic DMRES_* mapping (draft/low -> first 300, high -> last 1200,
+    // medium -> middle 600) against the fixed preset set.
+    {
+        devmode_option_fields f{};
+        f.has_print_quality = true;
+        f.print_quality = k_dm_print_quality_draft;
+        auto d = derive_options_from_devmode_fields(f, resolutions, false,
+                                                    false, true);
+        CHECK(d.has_quality_resolution);
+        CHECK((d.quality_resolution == printer_resolution{300, 300}));
+        f.print_quality = k_dm_print_quality_low;
+        d = derive_options_from_devmode_fields(f, resolutions, false, false,
+                                               true);
+        CHECK((d.quality_resolution == printer_resolution{300, 300}));
+        f.print_quality = k_dm_print_quality_medium;
+        d = derive_options_from_devmode_fields(f, resolutions, false, false,
+                                               true);
+        CHECK((d.quality_resolution == printer_resolution{600, 600}));
+        f.print_quality = k_dm_print_quality_high;
+        d = derive_options_from_devmode_fields(f, resolutions, false, false,
+                                               true);
+        CHECK((d.quality_resolution == printer_resolution{1200, 1200}));
+
+        f.print_quality = k_dm_print_quality_draft;
+        d = derive_options_from_devmode_fields(f, {}, false, false, true);
+        CHECK((d.quality_resolution == printer_resolution{300, 300}));
+        f.print_quality = k_dm_print_quality_high;
+        d = derive_options_from_devmode_fields(f, {}, false, false, true);
+        CHECK((d.quality_resolution == printer_resolution{1200, 1200}));
+        f.print_quality = k_dm_print_quality_medium;
+        d = derive_options_from_devmode_fields(f, {}, false, false, true);
+        CHECK((d.quality_resolution == printer_resolution{600, 600}));
+    }
+}
+
+}  // namespace
 
 int main() {
-    test_com_init_balance_and_unconsumed_destructor();
-    test_com_init_failure_no_dialog_no_uninit();
-    test_cancel_apply_failure_cleanup_and_order();
-    test_reentrancy_with_actual_guard();
-    test_sequential_lifecycle_and_recovery();
-    test_diagnostic_buffer_concurrency_and_bounds();
+    test_basic_print_attempt_guard();
+    test_print_dialog_request_defaults();
+    test_print_dialog_outcome_values();
+    test_file_print_command_state_gating();
+    test_devmode_buffer_validation();
+    test_derive_options_from_devmode_fields();
+    test_derived_quality_resolution();
 
     std::printf("print_dialog_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

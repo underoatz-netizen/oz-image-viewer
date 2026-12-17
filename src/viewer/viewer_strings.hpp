@@ -66,6 +66,10 @@ namespace oz::viewer {
 [[nodiscard]] std::wstring format_zoom_percent(double percent) noexcept;
 [[nodiscard]] std::wstring format_nav_position(std::size_t one_based,
                                                std::size_t total) noexcept;
+// Print progress status: "Printing page/sheet %d of %d..." (bounded formatter;
+// invalid inputs fall back to the nonempty "Printing..." text).
+[[nodiscard]] std::wstring format_print_progress(int current_sheet,
+                                                 int total_sheets) noexcept;
 // Tooltip composition: "tip (shortcut)" or "tip". Inputs are concatenated,
 // never interpreted as a format string.
 [[nodiscard]] std::wstring format_tooltip_with_shortcut(

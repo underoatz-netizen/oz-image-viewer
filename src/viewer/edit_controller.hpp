@@ -28,6 +28,9 @@ struct edit_source_buffer {
     oz::viewer_core::edit_dimensions dimensions{};
     std::int32_t stride = 0;
     std::vector<std::uint8_t> pixels; // canonical PBGRA8
+    // Source embedded DPI (Print Actual Size; fallback 96 DPI).
+    double dpi_x = 96.0;
+    double dpi_y = 96.0;
 
     [[nodiscard]] bool is_valid() const noexcept {
         return document_instance_id != 0 &&

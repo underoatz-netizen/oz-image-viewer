@@ -23,9 +23,26 @@
 #include "../webp.hpp"
 #include "avif.hpp"
 #include "heic.hpp"
+#include "image_dpi.hpp"
 #include "isobmff.hpp"
 
 #include <cstring>
+
+namespace oz::viewer_core {
+
+image_dpi extract_image_dpi(const std::uint8_t* data, std::size_t size) noexcept {
+    image_dpi out;
+    const auto codec = detect_codec(data, size);
+    if (!codec.has_value()) {
+        return out;
+    }
+    const auto d = image_dpi_detail::for_codec(data, size, *codec);
+    out.x = d.x;
+    out.y = d.y;
+    return out;
+}
+
+}  // namespace oz::viewer_core
 
 namespace oz::viewer_core {
 namespace {
@@ -74,6 +91,17 @@ codec_error map_jpeg_error(jpeg_error_kind kind) noexcept {
         case jpeg_error_kind::decode_failed: return codec_error::decode_failed;
     }
     return codec_error::decode_failed;
+}
+
+// Applies pure metadata DPI to a successfully decoded image (PNG/WebP/AVIF/
+// HEIC/JPEG). WIC container adapters fill WIC frame DPI themselves.
+decode_result with_pure_dpi(decode_result r,
+                            const image_dpi_detail::dpi_values& dpi) noexcept {
+    if (r.error == codec_error::none) {
+        r.image.dpi_x = dpi.x;
+        r.image.dpi_y = dpi.y;
+    }
+    return r;
 }
 
 }  // namespace
@@ -298,6 +326,11 @@ codec_error parse_image_header(const std::uint8_t* data, std::size_t size,
     if (!codec.has_value()) {
         return codec_error::unsupported;
     }
+    {
+        const auto d = image_dpi_detail::for_codec(data, size, *codec);
+        out.dpi_x = d.x;
+        out.dpi_y = d.y;
+    }
     if (*codec == codec_id::png_wic) {
         std::int32_t ow = 0;
         std::int32_t oh = 0;
@@ -399,7 +432,8 @@ codec_error parse_image_header(const std::uint8_t* data, std::size_t size,
 }
 
 decode_result decode_image(const std::uint8_t* data, std::size_t size,
-                           int scaling_denominator) noexcept {
+                           int scaling_denominator,
+                           const image_info* header) noexcept {
     decode_result out;
     if (data == nullptr || size == 0) {
         out.error = codec_error::unsupported;
@@ -415,17 +449,27 @@ decode_result decode_image(const std::uint8_t* data, std::size_t size,
         out.detail = "unsupported image format";
         return out;
     }
+    // Reuse the DPI already extracted by parse_image_header when available
+    // (one metadata scan per image instead of two).
+    image_dpi_detail::dpi_values dpi{};
+    if (header != nullptr) {
+        dpi = image_dpi_detail::normalize(header->dpi_x, header->dpi_y);
+    } else if (*codec == codec_id::jpeg || *codec == codec_id::png_wic ||
+               *codec == codec_id::webp || *codec == codec_id::avif ||
+               *codec == codec_id::heic) {
+        dpi = image_dpi_detail::for_codec(data, size, *codec);
+    }
     if (*codec == codec_id::png_wic) {
-        return png_wic::decode(data, size, scaling_denominator);
+        return with_pure_dpi(png_wic::decode(data, size, scaling_denominator), dpi);
     }
     if (*codec == codec_id::webp) {
-        return webp::decode(data, size, scaling_denominator);
+        return with_pure_dpi(webp::decode(data, size, scaling_denominator), dpi);
     }
     if (*codec == codec_id::avif) {
-        return avif::decode(data, size, scaling_denominator);
+        return with_pure_dpi(avif::decode(data, size, scaling_denominator), dpi);
     }
     if (*codec == codec_id::heic) {
-        return heic::decode(data, size, scaling_denominator);
+        return with_pure_dpi(heic::decode(data, size, scaling_denominator), dpi);
     }
     if (*codec == codec_id::bmp_wic) {
         return bmp_wic::decode(data, size, scaling_denominator);
@@ -465,6 +509,8 @@ decode_result decode_image(const std::uint8_t* data, std::size_t size,
     img.stride = jr.stride;
     img.scale_den = scaling_denominator;
     img.codec = codec_id::jpeg;
+    img.dpi_x = dpi.x;
+    img.dpi_y = dpi.y;
     if (serr == jpeg_error_kind::none) {
         img.src_width = src.width;
         img.src_height = src.height;

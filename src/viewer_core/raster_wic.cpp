@@ -37,6 +37,7 @@
 #include <cstring>
 #include <vector>
 
+#include "image_dpi.hpp"
 #include "png_wic.hpp"
 
 namespace oz::viewer_core {
@@ -243,6 +244,11 @@ decode_result canonical_frame_decode(IWICImagingFactory* factory,
         out.error = codec_error::decode_failed;
         return out;
     }
+    // Embedded frame resolution (WIC GetResolution; 96 DPI when absent).
+    double wic_dpi_x = 96.0;
+    double wic_dpi_y = 96.0;
+    (void)frame->GetResolution(&wic_dpi_x, &wic_dpi_y);
+    const auto dpi = image_dpi_detail::normalize(wic_dpi_x, wic_dpi_y);
     const int den = normalize_denominator(scaling_denominator);
 
     UINT fw = 0;
@@ -353,6 +359,8 @@ decode_result canonical_frame_decode(IWICImagingFactory* factory,
     img.src_height = oh;
     img.width = final_w;
     img.height = final_h;
+    img.dpi_x = dpi.x;
+    img.dpi_y = dpi.y;
     std::size_t final_bytes = 0;
     if (!checked_stride_and_size(final_w, final_h, img.stride, final_bytes)) {
         out.error = codec_error::allocation_limit;

@@ -280,7 +280,7 @@ constexpr fallback_entry kFallbackTable[] = {
     {IDS_PRINT_ERR_SPOOL, L"The printer did not accept the page. Check the printer queue; the document is unchanged."},
     {IDS_PRINT_TITLE, L"Print"},
     {IDS_PRINT_UNCHANGED, L"The document is unchanged."},
-    {IDS_PRINT_ERR_DIALOG_FAILED, L"The system print dialog could not be initialized. Nothing was printed."},
+    {IDS_PRINT_ERR_DIALOG_FAILED, L"The print dialog could not be opened. Nothing was printed."},
 
     {IDS_DELETE_TITLE, L"Delete"},
     {IDS_DELETE_HEAD_GENERIC, L"Unable to move the file to the Recycle Bin."},
@@ -350,6 +350,51 @@ constexpr fallback_entry kFallbackTable[] = {
     {IDS_OPEN_IMAGE_ERR_HEAD, L"Unable to open image."},
     {IDS_OPEN_IMAGE_ERR_BODY, L"Unsupported or corrupted image format."},
     {IDS_DISPLAY_IMAGE_ERR_HEAD, L"Unable to display image."},
+    {IDS_PRINT_DIALOG_TITLE, L"PikaPrint"},
+    {IDS_PRINT_GRP_PRINTER, L"Printer"},
+    {IDS_PRINT_LBL_PRINTER, L"&Printer:"},
+    {IDS_PRINT_DEFAULT_SUFFIX, L" (Default)"},
+    {IDS_PRINT_BTN_PROPERTIES, L"P&roperties..."},
+    {IDS_PRINT_GRP_PAGES, L"Pa&ges"},
+    {IDS_PRINT_PAGES_ALL, L"&All"},
+    {IDS_PRINT_PAGES_CURRENT, L"Curre&nt (1)"},
+    {IDS_PRINT_PAGES_CUSTOM, L"C&ustom"},
+    {IDS_PRINT_GRP_PAPER, L"Pap&er"},
+    {IDS_PRINT_PAPER_DEFAULT, L"Default Printer Paper"},
+    {IDS_PRINT_GRP_SCALE, L"&Scale"},
+    {IDS_PRINT_SCALE_FIT, L"&Fit"},
+    {IDS_PRINT_SCALE_ACTUAL, L"Actual Si&ze"},
+    {IDS_PRINT_GRP_ORIENTATION, L"&Orientation"},
+    {IDS_PRINT_ORIENT_AUTO, L"Auto"},
+    {IDS_PRINT_ORIENT_PORTRAIT, L"Portrait"},
+    {IDS_PRINT_ORIENT_LANDSCAPE, L"Landscape"},
+    {IDS_PRINT_LBL_COPIES, L"&Copies:"},
+    {IDS_PRINT_GRP_OUTPUT, L"Ou&tput"},
+    {IDS_PRINT_LBL_COLOR, L"Co&lor:"},
+    {IDS_PRINT_COLOR_DEFAULT, L"Printer default"},
+    {IDS_PRINT_COLOR_COLOR, L"Color"},
+    {IDS_PRINT_COLOR_MONO, L"Black & white"},
+    {IDS_PRINT_LBL_QUALITY, L"&Quality:"},
+    {IDS_PRINT_GRP_PREVIEW, L"Pre&view"},
+    {IDS_PRINT_BTN_PRINT, L"Print"},
+    {IDS_PRINT_BTN_CANCEL, L"Cancel"},
+    {IDS_PRINT_ERR_NO_PRINTERS, L"No printers found."},
+    {IDS_PRINT_ERR_INVALID_RANGE, L"Invalid page range specified. Enter 1 to print the current image."},
+    {IDS_PRINT_WARN_CROP, L"Actual Size exceeds the printable area. The image will be cropped."},
+    {IDS_PRINT_STATUS_READY, L"Ready to print..."},
+    {IDS_PRINT_STATUS_PREPARING_PREVIEW, L"Preparing preview..."},
+    {IDS_PRINT_STATUS_SPOOLING, L"Spooling pages to printer..."},
+    {IDS_PRINT_STATUS_PRINTING_FMT, L"Printing sheet %d of %d..."},
+    {IDS_PRINT_STATUS_CANCELING, L"Canceling print job..."},
+    {IDS_PRINT_STATUS_SUCCESS, L"The image was sent to the printer."},
+    {IDS_PRINT_STATUS_CANCELED, L"The print job was canceled."},
+    {IDS_PRINT_CROP_CONFIRM_TITLE, L"Print"},
+    {IDS_PRINT_CROP_CONFIRM_TEXT, L"The image at Actual Size exceeds the printable area and will be cropped.\n\nPrint anyway?"},
+    {IDS_PRINT_ERR_PREVIEW, L"The preview image could not be prepared."},
+    {IDS_PRINT_PREVIEW_PAGE, L"Page 1"},
+    {IDS_PRINT_PREVIEW_CROPPED, L" (Cropped)"},
+    {IDS_PRINT_STATUS_PRINTING_FALLBACK, L"Printing..."},
+    {IDS_PRINT_ERR_INVALID_DEVMODE, L"The printer settings could not be prepared. Nothing was printed."},
 };
 // clang-format on
 
@@ -658,6 +703,15 @@ std::wstring format_nav_position(std::size_t one_based, std::size_t total) noexc
         return std::wstring(L"-");
     }
     return format_nav_template(viewer_string(IDS_NAV_FMT), one_based, total, L"-");
+}
+
+std::wstring format_print_progress(int current_sheet, int total_sheets) noexcept {
+    if (current_sheet < 1 || total_sheets < 1 || current_sheet > total_sheets) {
+        const std::wstring fallback = viewer_string(IDS_PRINT_STATUS_PRINTING_FALLBACK);
+        return fallback.empty() ? std::wstring(L"Printing...") : fallback;
+    }
+    return format_int_pair_template(viewer_string(IDS_PRINT_STATUS_PRINTING_FMT),
+                                    current_sheet, total_sheets, L"Printing...");
 }
 
 std::wstring format_tooltip_with_shortcut(const std::wstring& tip,

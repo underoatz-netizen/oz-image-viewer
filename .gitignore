@@ -19,3 +19,23 @@ benchmark/results/*.csv
 benchmark/corpus/
 benchmark/navigation_corpus/
 benchmark/evidence/stage6-surrogate-*/
+
+# Distribution output and package artifacts
+dist/
+*.msix
+*.appx
+
+# Code-signing material (never commit)
+*.pfx
+*.cer
+*.pvk
+
+# MSIX staging trees (Dev sideload and Store)
+build/msix-staging*/
+build/msix-payload-check/
+
+# MSIX publish sidecars and work-in-progress artifacts
+.review/
+*.msix.sha256
+SHA256SUMS.txt
+*.partial
