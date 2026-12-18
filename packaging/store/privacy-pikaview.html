@@ -26,7 +26,7 @@ ul{padding-left:22px}
 <main>
 <header>
 <h1>PikaView Privacy Policy</h1>
-<p class="meta">Effective date: 7 December 2026. Applies to PikaView 0.2.0 for Windows (Microsoft Store MSIX and portable builds).</p>
+<p class="meta">Effective date: 18 December 2026. Applies to PikaView 0.2.0 for Windows (Microsoft Store MSIX and portable builds).</p>
 </header>
 
 <section id="en" lang="en">
@@ -34,13 +34,13 @@ ul{padding-left:22px}
 <div class="card"><p><strong>PikaView does not collect, transmit, or sell personal data.</strong> It works offline and has no telemetry, analytics, or auto-updater.</p></div>
 
 <h2>What the app stores</h2>
-<p>PikaView keeps one local preference file: <code>%LOCALAPPDATA%\OZViewer\settings.json</code>. In the Microsoft Store (MSIX) build, Windows redirects this path to the package's local cache: <code>%LOCALAPPDATA%\Packages\&lt;PFN&gt;\LocalCache\Local\OZViewer\settings.json</code> (<code>&lt;PFN&gt;</code> depends on the Store publisher identity). The file contains only the "Show Menu Bar" preference. It never leaves your device.</p>
+<p>PikaView does not create a profile and does not save preferences, settings, history, cache files, or logs. It creates no settings file or any other app data file, and it writes nothing to the Windows registry. Viewing options apply only to the current session and reset when the app closes. For the Microsoft Store (MSIX) build, the package folder under <code>%LOCALAPPDATA%\Packages\&lt;PFN&gt;</code> is managed by Windows itself; the app writes no data into it.</p>
 
 <h2>Your files</h2>
 <p>PikaView opens only the images you choose. Files are read for display; edits are written only where you explicitly save them. The Delete command sends the file to the Windows Recycle Bin.</p>
 
 <h2>Clipboard and printing</h2>
-<p>Copy and print run only when you invoke them. Image data is passed to the Windows clipboard or print dialog on your device. The app itself sends nothing over the network; Windows may deliver a print job or clipboard content according to your device settings.</p>
+<p>Copy and print run only when you invoke them. Image data is passed to the Windows clipboard or to the built-in PikaPrint dialog and the Windows print system on your device. The app itself sends nothing over the network; Windows may deliver a print job or clipboard content according to your device settings.</p>
 
 <h2>Network access</h2>
 <p>The app contains no network APIs and makes no connections. HEIC/HEIF decoding uses bundled libheif and libde265 libraries locally; AVIF, WebP, JPEG and WIC codecs are also local.</p>
@@ -57,19 +57,19 @@ ul{padding-left:22px}
 
 <section id="th" lang="th">
 <h2>นโยบายความเป็นส่วนตัวของ PikaView</h2>
-<p class="muted">มีผลวันที่ 7 ธันวาคม 2026 ใช้กับ PikaView 0.2.0 สำหรับ Windows (ทั้ง MSIX บน Microsoft Store และรุ่น portable)</p>
+<p class="muted">มีผลวันที่ 18 ธันวาคม 2026 ใช้กับ PikaView 0.2.0 สำหรับ Windows (ทั้ง MSIX บน Microsoft Store และรุ่น portable)</p>
 
 <h2>สรุป</h2>
 <div class="card"><p><strong>PikaView ไม่เก็บ ไม่ส่ง และไม่ขายข้อมูลส่วนบุคคล</strong> แอปทำงานแบบออฟไลน์ ไม่มี telemetry ไม่มี analytics และไม่มีตัวอัปเดตอัตโนมัติ</p></div>
 
 <h2>ข้อมูลที่แอปเก็บ</h2>
-<p>PikaView เก็บไฟล์การตั้งค่าในเครื่องเพียงไฟล์เดียว: <code>%LOCALAPPDATA%\OZViewer\settings.json</code> สำหรับรุ่น MSIX บน Microsoft Store Windows จะเปลี่ยนเส้นทางไปยังแคชของแพ็กเกจ: <code>%LOCALAPPDATA%\Packages\&lt;PFN&gt;\LocalCache\Local\OZViewer\settings.json</code> (<code>&lt;PFN&gt;</code> ขึ้นอยู่กับ publisher ของ Store) ไฟล์นี้เก็บเฉพาะการตั้งค่า "แสดงแถบเมนู" และไม่ออกจากเครื่องของคุณ</p>
+<p>PikaView ไม่สร้างโปรไฟล์และไม่บันทึกการตั้งค่า ค่าที่เลือก ประวัติ แคช หรือบันทึกใด ๆ แอปไม่สร้างไฟล์การตั้งค่าหรือไฟล์ข้อมูลแอปอื่นใด และไม่เขียนลงรีจิสทรีของ Windows ตัวเลือกในการดูภาพใช้เฉพาะรอบการใช้งานปัจจุบันและรีเซ็ตเมื่อปิดแอป สำหรับรุ่น MSIX บน Microsoft Store โฟลเดอร์แพ็กเกจใต้ <code>%LOCALAPPDATA%\Packages\&lt;PFN&gt;</code> นั้น Windows เป็นผู้จัดการเอง แอปไม่ได้เขียนข้อมูลใดลงไป</p>
 
 <h2>ไฟล์ของคุณ</h2>
 <p>PikaView เปิดเฉพาะภาพที่คุณเลือก ไฟล์ถูกอ่านเพื่อแสดงผล และจะเขียนก็ต่อเมื่อคุณสั่งบันทึกเท่านั้น คำสั่งลบจะย้ายไฟล์ไปยังถังรีไซเคิลของ Windows</p>
 
 <h2>คลิปบอร์ดและการพิมพ์</h2>
-<p>การคัดลอกและการพิมพ์ทำงานเมื่อคุณสั่งเท่านั้น ข้อมูลภาพถูกส่งไปยังคลิปบอร์ดหรือหน้าต่างพิมพ์ของ Windows บนเครื่องของคุณ ตัวแอปไม่ส่งข้อมูลผ่านเครือข่ายเอง ส่วนการพิมพ์หรือคลิปบอร์ดเป็นไปตามการตั้งค่าของ Windows บนเครื่องคุณ</p>
+<p>การคัดลอกและการพิมพ์ทำงานเมื่อคุณสั่งเท่านั้น ข้อมูลภาพถูกส่งไปยังคลิปบอร์ด หรือไปยังหน้าต่าง PikaPrint ที่มีมาในแอปและระบบการพิมพ์ของ Windows บนเครื่องของคุณ ตัวแอปไม่ส่งข้อมูลผ่านเครือข่ายเอง ส่วนการพิมพ์หรือคลิปบอร์ดเป็นไปตามการตั้งค่าของ Windows บนเครื่องคุณ</p>
 
 <h2>การเชื่อมต่อเครือข่าย</h2>
 <p>แอปไม่มี API เครือข่ายและไม่สร้างการเชื่อมต่อ การถอดรหัส HEIC/HEIF ใช้ไลบรารี libheif และ libde265 ที่รวมมากับแอปในเครื่อง ส่วน AVIF, WebP, JPEG และ WIC ก็ทำงานในเครื่องเช่นกัน</p>

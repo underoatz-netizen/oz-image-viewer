@@ -60,6 +60,15 @@ function Send-Key([int]$vk) {
   [void][StoreShot]::keybd_event([byte]$vk, 0, 2, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 150
 }
+function Send-CtrlP {
+  [void][StoreShot]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 60
+  [void][StoreShot]::keybd_event(0x50, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 60
+  [void][StoreShot]::keybd_event(0x50, 0, 2, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 60
+  [void][StoreShot]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+}
 function Capture([string]$path) {
   $src = [StoreShot]::GetDC([IntPtr]::Zero)
   $mem = [StoreShot]::CreateCompatibleDC($src)
@@ -84,6 +93,8 @@ if (-not (Test-Path $shot2) -or (Get-Item $shot2).Length -lt 200000) {
   if ($srcJpg) { $b = [System.Drawing.Image]::FromFile($srcJpg.FullName); try { $b.Save($shot2, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $b.Dispose() } }
 }
 if (-not (Test-Path $OutDir)) { $null = New-Item -ItemType Directory -Path $OutDir -Force }
+$old04 = Join-Path $OutDir '04-second-format.png'
+if (Test-Path -LiteralPath $old04) { Remove-Item -LiteralPath $old04 -Force }
 Get-Process ozviewer -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 $script:hwnd = [IntPtr]::Zero
@@ -110,10 +121,12 @@ try {
   Capture (Join-Path $OutDir '03-edit-crop.png')
   Send-Key 0x1B
   Start-Sleep -Milliseconds 500
-  Send-Key 0x27
-  Start-Sleep -Milliseconds 1300
-  Capture (Join-Path $OutDir '04-second-format.png')
-  foreach ($n in @('01-main.png','02-zoom.png','03-edit-crop.png','04-second-format.png')) {
+  Send-CtrlP
+  Start-Sleep -Milliseconds 2000
+  Capture (Join-Path $OutDir '04-pikaprint.png')
+  Send-Key 0x1B
+  Start-Sleep -Milliseconds 500
+  foreach ($n in @('01-main.png','02-zoom.png','03-edit-crop.png','04-pikaprint.png')) {
     $f = Join-Path $OutDir $n
     if (-not (Test-Path -LiteralPath $f)) { throw "missing $n" }
     $b = [System.Drawing.Image]::FromFile($f)
